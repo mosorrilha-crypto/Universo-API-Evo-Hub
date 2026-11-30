@@ -1136,7 +1136,7 @@ export const App: React.FC = () => {
             name: updatedLead.name,
             email: updatedLead.email,
             stage: updatedLead.crmStage,
-            dealValue: updatedLead.dealValue,
+            dealValue: updatedLead.dealValue ?? null,
             assignedOperator: updatedLead.assignedOperator,
             notes: updatedLead.crmNotes,
             tasks: updatedLead.crmTasks,

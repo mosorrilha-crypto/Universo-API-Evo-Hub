@@ -70,3 +70,17 @@ describe('CRM com dados reais', () => {
   });
 
 });
+
+
+it('permite digitar valor negociado sem enviar um PATCH por tecla e preserva o rascunho se houver conflito', async () => {
+  const onUpdateLead = vi.fn(async () => false);
+  openTaskForm(onUpdateLead);
+  const input = screen.getByPlaceholderText('Sem valor estimado ainda') as HTMLInputElement;
+  fireEvent.focus(input);
+  fireEvent.change(input, { target: { value: '3' } });
+  fireEvent.change(input, { target: { value: '3500' } });
+  expect(input.value).toBe('3500'); expect(onUpdateLead).not.toHaveBeenCalled();
+  fireEvent.blur(input);
+  await waitFor(() => expect(onUpdateLead).toHaveBeenCalledWith(expect.objectContaining({ dealValue: 3500 })));
+  expect(input.value).toBe('3500');
+});

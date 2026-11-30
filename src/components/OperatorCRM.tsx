@@ -92,6 +92,10 @@ export const OperatorCRM: React.FC<OperatorCRMProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [stageFilter, setStageFilter] = useState<string>('all');
   const [selectedLead, setSelectedLead] = useState<LeadInfo | null>(null);
+  const [dealDraft, setDealDraft] = useState<string | null>(null);
+  const [savingDeal, setSavingDeal] = useState(false);
+  const dealBase = useRef<LeadInfo | null>(null);
+  useEffect(() => { setDealDraft(null); dealBase.current = null; }, [selectedLead?.id]);
   useEffect(() => {
     setSelectedLead(current => {
       if (!current) return null;
@@ -360,14 +364,20 @@ export const OperatorCRM: React.FC<OperatorCRMProps> = ({
     setSelectedLead(updated);
   };
 
-  const handleUpdateDealValue = async (value: number) => {
-    if (!selectedLead) return;
-    const updated: LeadInfo = {
-      ...selectedLead,
-      dealValue: value,
-    };
-    if (await onUpdateLead(updated) === false) return;
-    setSelectedLead(updated);
+  const handleUpdateDealValue = async (rawValue: string) => {
+    const base = dealBase.current || selectedLead;
+    if (!base || savingDeal) return;
+    const value = rawValue.trim() ? Number(rawValue) : undefined;
+    if (value !== undefined && (!Number.isFinite(value) || value < 0)) return;
+    if (value === base.dealValue) { setDealDraft(null); return; }
+    const updated: LeadInfo = { ...base, dealValue: value };
+    const context = taskContextVersion.current;
+    setSavingDeal(true);
+    try {
+      if (await onUpdateLead(updated) === false) return;
+      if (taskContextVersion.current !== context) return;
+      setSelectedLead(updated); setDealDraft(null);
+    } finally { setSavingDeal(false); }
   };
 
   return (
@@ -818,9 +828,13 @@ export const OperatorCRM: React.FC<OperatorCRMProps> = ({
                     </label>
                     <input
                       type="number"
-                      value={getLeadValue(selectedLead) ?? ''}
+                      value={dealDraft ?? getLeadValue(selectedLead) ?? ''}
+                      min={0}
+                      disabled={savingDeal}
+                      onFocus={() => { dealBase.current = selectedLead; }}
                       placeholder={isSpanish ? 'Todavía sin valor estimado' : 'Sem valor estimado ainda'}
-                      onChange={(e) => handleUpdateDealValue(Number(e.target.value))}
+                      onChange={(e) => { if (!dealBase.current) dealBase.current = selectedLead; setDealDraft(e.target.value); }}
+                      onBlur={(e) => { void handleUpdateDealValue(e.target.value); }}
                       className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-emerald-400 font-bold focus:outline-none focus:border-emerald-500"
                     />
                   </div>
