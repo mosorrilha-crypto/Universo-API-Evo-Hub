@@ -1,3 +1,4 @@
+import { AutoReplyInterruptedError, type BeforeAutomaticSend } from './autoReplyInterruption';
 /**
  * Envio da sequência fixa de "1º contato" (blocos texto/imagem/vídeo/arquivo,
  * definidos pelo tenant na Base de Conhecimento, campo
@@ -49,15 +50,17 @@ function nowTimestamp(): string {
   return new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 }
 
-async function sendBlock(tenantId: string, phone: string, block: FirstContactBlock, mediaConfig: MediaSendConfig): Promise<void> {
+async function sendBlock(tenantId: string, phone: string, block: FirstContactBlock, mediaConfig: MediaSendConfig, beforeSend?: BeforeAutomaticSend): Promise<void> {
   const isEvolution = mediaConfig.provider === 'evolution';
 
   if (block.type === 'text') {
     const text = block.text?.trim();
     if (!text) return;
     if (isEvolution) {
+      await beforeSend?.();
       await sendEvolutionTextMessage(mediaConfig.evolutionInstanceName, mediaConfig.evolutionApiUrl, mediaConfig.evolutionApiKey, phone, text);
     } else {
+      await beforeSend?.();
       await sendWhatsAppTextMessage(mediaConfig.phoneNumberId, mediaConfig.accessToken, phone, text);
     }
     await recordOutgoingMessage(tenantId, phone, { type: 'text', text, timestamp: nowTimestamp() }, 'ai');
@@ -85,9 +88,11 @@ async function sendBlock(tenantId: string, phone: string, block: FirstContactBlo
     const mimeType = resolvedImage.mimeType;
     const imageBase64 = resolvedImage.buffer.toString('base64');
     if (isEvolution) {
+      await beforeSend?.();
       await sendEvolutionMediaMessage(mediaConfig.evolutionInstanceName, mediaConfig.evolutionApiUrl, mediaConfig.evolutionApiKey, phone, imageBase64, mimeType, 'primeiro-contato.jpg');
     } else {
       const mediaId = await uploadWhatsAppMedia(mediaConfig.phoneNumberId, mediaConfig.accessToken, resolvedImage.buffer, mimeType, 'primeiro-contato.jpg');
+      await beforeSend?.();
       await sendWhatsAppMediaMessage(mediaConfig.phoneNumberId, mediaConfig.accessToken, phone, mediaId, mimeType);
     }
     const messageId = newMessageId();
@@ -108,9 +113,11 @@ async function sendBlock(tenantId: string, phone: string, block: FirstContactBlo
     const filename = block.videoFileName || 'primeiro-contato.mp4';
     const caption = block.videoCaption?.trim() || undefined;
     if (isEvolution) {
+      await beforeSend?.();
       await sendEvolutionMediaMessage(mediaConfig.evolutionInstanceName, mediaConfig.evolutionApiUrl, mediaConfig.evolutionApiKey, phone, video.buffer.toString('base64'), mimeType, filename, caption);
     } else {
       const mediaId = await uploadWhatsAppMedia(mediaConfig.phoneNumberId, mediaConfig.accessToken, video.buffer, mimeType, filename);
+      await beforeSend?.();
       await sendWhatsAppMediaMessage(mediaConfig.phoneNumberId, mediaConfig.accessToken, phone, mediaId, mimeType, caption);
     }
     // Achado real em produção (15/08/2026, Clic Piscinas): o vídeo abria
@@ -137,9 +144,11 @@ async function sendBlock(tenantId: string, phone: string, block: FirstContactBlo
     const mimeType = block.fileMimeType || file.contentType;
     const filename = block.fileName || 'catalogo.pdf';
     if (isEvolution) {
+      await beforeSend?.();
       await sendEvolutionMediaMessage(mediaConfig.evolutionInstanceName, mediaConfig.evolutionApiUrl, mediaConfig.evolutionApiKey, phone, file.buffer.toString('base64'), mimeType, filename);
     } else {
       const mediaId = await uploadWhatsAppMedia(mediaConfig.phoneNumberId, mediaConfig.accessToken, file.buffer, mimeType, filename);
+      await beforeSend?.();
       await sendWhatsAppMediaMessage(mediaConfig.phoneNumberId, mediaConfig.accessToken, phone, mediaId, mimeType);
     }
     await recordOutgoingMessage(tenantId, phone, { type: 'file', text: `📎 Arquivo de primeiro contato: ${filename}`, timestamp: nowTimestamp() }, 'ai');
@@ -174,14 +183,16 @@ function sleep(ms: number): Promise<void> {
  * perceptivelmente o fluxo normal (a maioria dos blocos nunca precisa da
  * 2ª tentativa).
  */
-async function sendBlockWithRetry(tenantId: string, phone: string, block: FirstContactBlock, mediaConfig: MediaSendConfig, index: number, total: number): Promise<void> {
+async function sendBlockWithRetry(tenantId: string, phone: string, block: FirstContactBlock, mediaConfig: MediaSendConfig, index: number, total: number, beforeSend?: BeforeAutomaticSend): Promise<void> {
   const MAX_ATTEMPTS = 3;
   const RETRY_DELAY_MS = 1500;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
-      await sendBlock(tenantId, phone, block, mediaConfig);
+      await beforeSend?.();
+      await sendBlock(tenantId, phone, block, mediaConfig, beforeSend);
       return;
     } catch (err: any) {
+      if (err instanceof AutoReplyInterruptedError) throw err;
       const isLastAttempt = attempt === MAX_ATTEMPTS;
       console.error(`❌ [Primeiro Contato] tenant=${tenantId} falhou ao enviar o bloco ${index + 1}/${total} (${block.type}) pra ${phone} na tentativa ${attempt}/${MAX_ATTEMPTS}: ${err.message}${isLastAttempt ? ' — desistindo, seguindo pros próximos blocos.' : ' — tentando de novo.'}`);
       if (isLastAttempt) return;
@@ -194,12 +205,13 @@ export async function sendFirstContactMessage(
   tenantId: string,
   phone: string,
   kb: AgentKnowledgeBase,
-  mediaConfig: MediaSendConfig
+  mediaConfig: MediaSendConfig,
+  beforeSend?: BeforeAutomaticSend
 ): Promise<void> {
   const blocks = kb.firstContactBlocks || [];
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
     if (!blockHasContent(block)) continue;
-    await sendBlockWithRetry(tenantId, phone, block, mediaConfig, i, blocks.length);
+    await sendBlockWithRetry(tenantId, phone, block, mediaConfig, i, blocks.length, beforeSend);
   }
 }

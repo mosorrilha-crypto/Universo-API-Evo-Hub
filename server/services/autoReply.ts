@@ -1,3 +1,4 @@
+import { AutoReplyInterruptedError, type BeforeAutomaticSend } from './autoReplyInterruption';
 import { Type, FunctionCallingConfigMode, type GoogleGenAI, type Content, type Part, type FunctionDeclaration } from '@google/genai';
 import {
   checkFreeBusy,
@@ -2311,10 +2312,12 @@ export async function executeApprovedMediaAction(
   phone: string,
   mediaConfig: MediaSendConfig | undefined,
   action: DeferredMediaAction | undefined,
+  beforeSend?: BeforeAutomaticSend,
 ): Promise<ApprovedMediaExecution> {
   if (!action || !mediaConfig) return { sent: false };
   try {
     if (mediaConfig.provider === 'evolution') {
+      await beforeSend?.();
       await sendEvolutionMediaMessage(
         mediaConfig.evolutionInstanceName,
         mediaConfig.evolutionApiUrl,
@@ -2327,6 +2330,7 @@ export async function executeApprovedMediaAction(
       );
     } else {
       const mediaId = await uploadWhatsAppMedia(mediaConfig.phoneNumberId, mediaConfig.accessToken, action.buffer, action.mimeType, action.filename);
+      await beforeSend?.();
       await sendWhatsAppMediaMessage(mediaConfig.phoneNumberId, mediaConfig.accessToken, phone, mediaId, action.mimeType, action.mediaName);
     }
 
@@ -2339,6 +2343,7 @@ export async function executeApprovedMediaAction(
     }, 'ai', undefined, undefined, mediaMessageId);
     return { sent: true };
   } catch (err: any) {
+    if (err instanceof AutoReplyInterruptedError) throw err;
     console.warn(`⚠️  [executeApprovedMediaAction] falha ao enviar ${action.kind} de "${action.mediaName}" (tenant=${tenantId}, phone=${phone}):`, err?.message || err);
     return { sent: false, error: err?.message };
   }

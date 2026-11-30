@@ -1,3 +1,5 @@
+import { AutoReplyInterruptedError, createAutoReplyInterruptionGuard } from './autoReplyInterruption';
+import { isOperatorActivelyEngaged } from './operatorEngagement';
 import type { GoogleGenAI } from '@google/genai';
 import { transcribeAudio, isRealTranscriptionSource, type TranscribeAudioOutcome } from './geminiTranscription';
 import { downloadMetaMedia, downloadEvolutionMedia } from './mediaDownload';
@@ -229,7 +231,8 @@ async function generateAndSendAudioReply(
     // Mesmo bloqueio por lead individual do caminho de texto (ver
     // webhooks.ts triggerAutoReply) — um lead bloqueado não deve
     // receber resposta automática nem quando manda áudio.
-    if (conversation?.aiBlockedAt) return;
+    if (conversation?.aiBlockedAt || isOperatorActivelyEngaged(conversation)) return;
+    const beforeAutomaticSend = createAutoReplyInterruptionGuard(tenantId, phone, conversation);
     // Mesmo gate do caminho de texto (ver webhooks.ts triggerAutoReply) —
     // modo "somente anúncios" também vale pra áudio, usando a
     // transcrição (já combinada, se houve rajada) como o texto a
@@ -319,6 +322,7 @@ async function generateAndSendAudioReply(
           await markSpecialistInvoked(tenantId, phone);
         }
       }
+      await beforeAutomaticSend();
       if (!result) {
         await logEscalation(tenantId, phone, bufferedContactName, 'IA não conseguiu gerar resposta automática pro áudio', combinedText);
         emitAiReplyStatus(tenantId, phone, 'failed');
@@ -373,6 +377,7 @@ async function generateAndSendAudioReply(
       // pergunta informativa), envia a versão corrigida — nunca o rascunho
       // original nesse caso.
       const bubblesToSend = safety.correctedBubbles ?? result.bubbles;
+      await beforeAutomaticSend();
       const calendarExecution = await executeApprovedCalendarActions(
         tenantId,
         phone,
@@ -396,8 +401,18 @@ async function generateAndSendAudioReply(
         await sendBubbles(channel, phone, bubblesToSend, async (bubbleText) => {
           await recordOutgoingMessage(tenantId, phone, { type: 'text', text: bubbleText, timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }, 'ai');
           console.log(`🤖 [Resposta Automática] tenant=${tenantId} Enviado pra ${phone}: ${redactMessageForLog(bubbleText)} (agente: ${result.agent})`);
-        }, lastMessageId, result.phase, result.routerElapsedMs, result.quickReplyOptions);
+        }, lastMessageId, result.phase, result.routerElapsedMs, result.quickReplyOptions, beforeAutomaticSend);
       } catch (sendError: any) {
+        if (sendError instanceof AutoReplyInterruptedError) {
+          if (calendarExecution.action) {
+            const detail = sendError.sentBubbles
+              ? 'Entrega parcial: ações de agenda preservadas para revisão do operador.'
+              : await compensateApprovedCalendarExecution(tenantId, phone, calendarExecution);
+            await logEscalation(tenantId, phone, bufferedContactName, `Resposta de áudio interrompida após ação de agenda. ${detail}`, combinedText);
+          }
+          emitAiReplyStatus(tenantId, phone, 'skipped_operator_active');
+          return;
+        }
         let compensation = 'Não foi possível iniciar a compensação automática.';
         try {
           compensation = await compensateApprovedCalendarExecution(tenantId, phone, calendarExecution);
@@ -411,6 +426,10 @@ async function generateAndSendAudioReply(
       }
       emitAiReplyStatus(tenantId, phone, 'sent');
     } catch (err: any) {
+      if (err instanceof AutoReplyInterruptedError) {
+        emitAiReplyStatus(tenantId, phone, 'skipped_operator_active');
+        return;
+      }
       emitAiReplyStatus(tenantId, phone, 'failed');
       if (isGeoRestrictedError(err)) {
         await markGeoRestricted(tenantId, phone, err.message);

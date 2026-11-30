@@ -486,7 +486,8 @@ flowchart TB
         <div class="filerow"><div class="fname">firstContactMessage.ts</div><div class="fdesc">Mensagem de primeiro contato configurável por tenant.</div></div>
         <div class="filerow"><div class="fname">outboundEchoTracker.ts</div><div class="fdesc">Reconhece o eco de uma mensagem que o próprio sistema mandou, pra não duplicar/reagir a ela.</div></div>
         <div class="filerow"><div class="fname">quickRepliesStore.ts</div><div class="fdesc">Respostas rápidas pré-cadastradas que o operador usa no painel.</div></div>
-        <div class="filerow"><div class="fname">sendBubbles.ts</div><div class="fdesc">Quebra a resposta da IA em "bolhas" e envia cada uma pelo canal certo (texto, botão, lista).</div></div>
+        <div class="filerow"><div class="fname">sendBubbles.ts</div><div class="fdesc">Envia bolhas pelo canal certo e revalida intervenção humana antes e depois da digitação simulada.</div></div>
+        <div class="filerow"><div class="fname">autoReplyInterruption.ts</div><div class="fdesc">Interrompe rascunhos de texto/áudio quando o operador assume; preserva liberação explícita em ciclos novos.</div></div>
         <div class="filerow"><div class="fname">sendWindow.ts</div><div class="fdesc">Controla a janela/ritmo de envio de mensagens.</div></div>
       </div>
     </details>

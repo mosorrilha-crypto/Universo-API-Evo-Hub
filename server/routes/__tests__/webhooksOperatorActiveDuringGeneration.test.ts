@@ -21,9 +21,11 @@ import type { Server } from 'http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const generateAutoReplyForText = vi.fn();
+const executeApprovedCalendarActions = vi.fn(async (..._args: any[]) => ({ hadError: false, summaries: [], action: undefined as any }));
+const compensateApprovedCalendarExecution = vi.fn(async (..._args: any[]) => 'Reserva temporária liberada.');
 vi.mock('../../services/autoReply', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../services/autoReply')>();
-  return { ...actual, generateAutoReplyForText };
+  return { ...actual, generateAutoReplyForText, executeApprovedCalendarActions, compensateApprovedCalendarExecution };
 });
 
 const getConversation = vi.fn();
@@ -88,6 +90,8 @@ beforeEach(() => {
   // `mockReset` garante que cada teste começa com a fila realmente vazia.
   getConversation.mockReset();
   generateAutoReplyForText.mockReset();
+  executeApprovedCalendarActions.mockReset().mockResolvedValue({ hadError: false, summaries: [], action: undefined });
+  compensateApprovedCalendarExecution.mockReset().mockResolvedValue('Reserva temporária liberada.');
   reviewAutoReplyBeforeSend.mockResolvedValue({ approved: true, source: 'rules', severity: 'low', reason: 'ok' });
 });
 
@@ -151,8 +155,7 @@ describe('POST /webhook — operadora responde ao vivo durante a geração da re
       updatedAt: 'x',
       unreadCount: 0,
     };
-    getConversation.mockResolvedValueOnce(snapshot as any);
-    getConversation.mockResolvedValueOnce(snapshot as any);
+    getConversation.mockResolvedValue(snapshot as any);
 
     generateAutoReplyForText.mockResolvedValue(draftResult(['Hola, todo bien? Soy Ana, la asistente de Monique']));
 
@@ -165,5 +168,23 @@ describe('POST /webhook — operadora responde ao vivo durante a geração da re
 
     expect(generateAutoReplyForText).toHaveBeenCalledTimes(1);
     expect(sendBubbles).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Interrupção e efeitos de agenda', () => {
+  it.each([0, 1])('com %i bolhas entregues, compensa apenas quando ainda não houve entrega', async (sentBubblesCount) => {
+    vi.useFakeTimers();
+    const { AutoReplyInterruptedError } = await import('../../services/autoReplyInterruption');
+    const phone = '595981615229';
+    getConversation.mockResolvedValue({ phone, messages: [], updatedAt: 'x', unreadCount: 0 } as any);
+    generateAutoReplyForText.mockResolvedValue(draftResult(['Resposta']));
+    executeApprovedCalendarActions.mockResolvedValue({ hadError: false, summaries: [], action: { name: 'criar_pre_reserva', args: {} } });
+    sendBubbles.mockImplementationOnce(async () => {
+      const error = new AutoReplyInterruptedError('operator_intervened'); error.sentBubbles = sentBubblesCount; throw error;
+    });
+    await fetch(`${baseUrl}/webhook`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(metaTextPayload(phone, `interrupted-${sentBubblesCount}`, 'Hola')) });
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(executeApprovedCalendarActions).toHaveBeenCalledTimes(1);
+    expect(compensateApprovedCalendarExecution).toHaveBeenCalledTimes(sentBubblesCount === 0 ? 1 : 0);
   });
 });

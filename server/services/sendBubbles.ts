@@ -1,3 +1,4 @@
+import { AutoReplyInterruptedError, type BeforeAutomaticSend } from './autoReplyInterruption';
 import { sendWhatsAppTextMessage, sendWhatsAppInteractiveButtons, markAsReadAndShowTyping } from './metaSend';
 import { sendEvolutionTextMessage, showEvolutionTyping } from './evolutionSend';
 import { sendInstagramTextMessage, showInstagramTyping } from './instagramSend';
@@ -68,13 +69,23 @@ export async function sendBubbles(
    * bolha de contexto antes da pergunta de horário continua saindo como
    * texto normal).
    */
-  quickReplyOptions?: { bodyText: string; buttons: { id: string; title: string }[] }
+  quickReplyOptions?: { bodyText: string; buttons: { id: string; title: string }[] },
+  beforeSend?: BeforeAutomaticSend
 ): Promise<void> {
   const isEvolution = channel.provider === 'evolution';
   const isInstagram = channel.provider === 'instagram';
   let remainingCompensation = preElapsedMs;
+  let sentBubbles = 0;
+  const revalidate = async () => {
+    try { await beforeSend?.(); }
+    catch (error) {
+      if (error instanceof AutoReplyInterruptedError) error.sentBubbles = sentBubbles;
+      throw error;
+    }
+  };
   for (const [index, bubble] of bubbles.entries()) {
     if (!bubble.trim()) continue;
+    await revalidate();
     if (isEvolution) {
       await showEvolutionTyping(channel.evolutionInstanceName, channel.evolutionApiUrl, channel.evolutionApiKey);
     } else if (isInstagram) {
@@ -85,9 +96,11 @@ export async function sendBubbles(
     const delay = Math.max(0, calcularAtrasoDigitacao(bubble, phase) - remainingCompensation);
     remainingCompensation = 0; // só desconta da primeira bolha
     await new Promise((resolve) => setTimeout(resolve, delay));
+    await revalidate();
     const isLastBubble = index === bubbles.length - 1;
     if (isLastBubble && quickReplyOptions && !isEvolution && !isInstagram) {
       await sendWhatsAppInteractiveButtons(channel.phoneNumberId, channel.accessToken, to, quickReplyOptions.bodyText, quickReplyOptions.buttons);
+      sentBubbles += 1;
       await onBubbleSent(quickReplyOptions.bodyText);
       continue;
     }
@@ -98,6 +111,7 @@ export async function sendBubbles(
     } else {
       await sendWhatsAppTextMessage(channel.phoneNumberId, channel.accessToken, to, bubble);
     }
+    sentBubbles += 1;
     await onBubbleSent(bubble);
   }
 }

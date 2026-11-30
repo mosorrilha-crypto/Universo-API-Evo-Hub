@@ -121,3 +121,34 @@ describe('sendBubbles — botões de resposta rápida (pedido real, 20/08/2026)'
     expect(sendEvolutionTextMessage).toHaveBeenCalledWith('inst-1', 'https://evo.example.com', 'key-1', '595981234567', 'Tengo libre a las 08:00, 09:00. ¿Cuál te queda mejor?');
   });
 });
+
+describe('Intervenção durante envio fracionado', () => {
+  it('interrompe depois da digitação simulada antes do primeiro envio', async () => {
+    const { AutoReplyInterruptedError } = await import('../autoReplyInterruption');
+    let operatorActive = false;
+    const beforeSend = vi.fn(async () => { if (operatorActive) throw new AutoReplyInterruptedError('operator_active'); });
+    const promise = sendBubbles({ phoneNumberId: 'p', accessToken: 't' }, '123', ['Resposta'], async () => {}, undefined, 'informacao', 0, undefined, beforeSend);
+    const assertion = expect(promise).rejects.toMatchObject({ sentBubbles: 0 });
+    await vi.advanceTimersByTimeAsync(100); operatorActive = true;
+    await vi.runAllTimersAsync(); await assertion;
+    expect(sendWhatsAppTextMessage).not.toHaveBeenCalled();
+  });
+  it('para entre bolhas Evolution sem reenviar a primeira', async () => {
+    const { AutoReplyInterruptedError } = await import('../autoReplyInterruption');
+    let sent = 0;
+    const beforeSend = async () => { if (sent) throw new AutoReplyInterruptedError('operator_intervened'); };
+    const promise = sendBubbles({ provider: 'evolution', evolutionInstanceName: 'i' }, '123', ['Um', 'Dois'], async () => { sent++; }, undefined, 'informacao', 0, undefined, beforeSend);
+    const assertion = expect(promise).rejects.toMatchObject({ sentBubbles: 1 });
+    await vi.runAllTimersAsync(); await assertion;
+    expect(sendEvolutionTextMessage).toHaveBeenCalledTimes(1);
+  });
+  it('cancela também os botões interativos durante a digitação', async () => {
+    const { AutoReplyInterruptedError } = await import('../autoReplyInterruption');
+    let allowed = true;
+    const promise = sendBubbles({ phoneNumberId: 'p', accessToken: 't' }, '123', ['Escolha'], async () => {}, undefined, 'informacao', 0, { bodyText: 'Escolha', buttons: [{ id: '1', title: 'Sim' }] }, async () => { if (!allowed) throw new AutoReplyInterruptedError('operator_active'); });
+    const assertion = expect(promise).rejects.toBeInstanceOf(AutoReplyInterruptedError);
+    await vi.advanceTimersByTimeAsync(100); allowed = false;
+    await vi.runAllTimersAsync(); await assertion;
+    expect(sendWhatsAppInteractiveButtons).not.toHaveBeenCalled();
+  });
+});
