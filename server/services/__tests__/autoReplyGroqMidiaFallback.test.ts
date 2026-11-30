@@ -18,7 +18,9 @@ const PRODUCT_WITH_PHOTO = { name: 'Microlips', price: 'Gs 500.000', exampleImag
 
 vi.mock('../metaSend', () => ({ uploadWhatsAppMedia, sendWhatsAppMediaMessage }));
 vi.mock('../conversationStore', () => ({ recordOutgoingMessage }));
-vi.mock('../knowledgeBaseStore', () => ({
+vi.mock('../knowledgeBaseStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../knowledgeBaseStore')>();
+  return { ...actual,
   getKnowledgeBase: vi.fn(async () => ({ products: [PRODUCT_WITH_PHOTO] })),
   getRuntimeKnowledgeBase: vi.fn(async () => ({ knowledgeBase: { products: [PRODUCT_WITH_PHOTO] }, source: 'published_documents' as const })),
   resolveProductPriceAmount: vi.fn(() => 0),
@@ -29,7 +31,8 @@ vi.mock('../knowledgeBaseStore', () => ({
     const product = kb?.products?.find((p) => p.name.trim().toLowerCase() === normalized);
     return product ? { product } : undefined;
   }),
-}));
+ };
+});
 
 const { generateAutoReplyForText } = await import('../autoReply');
 

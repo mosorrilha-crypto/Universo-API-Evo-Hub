@@ -111,7 +111,7 @@ describe('GET /api/tenant-prompt-audit', () => {
     expect(body.knowledgeBaseSource).toBe('published_documents');
     expect(body.systemInstruction).toContain('FAQ/ESPECIALISTA');
     expect(body.systemInstruction).toContain('Estúdio Teste');
-    expect(body.systemInstruction).toContain('Lash Lift');
+    expect(body.knowledgeBaseContext).toContain('Lash Lift');
     expect(body.knowledgeBaseContext).toContain('Estúdio Teste');
     expect(body.conversationPreview).toBeUndefined();
     expect(Array.isArray(body.dynamicNotShown)).toBe(true);
@@ -154,8 +154,8 @@ describe('GET /api/tenant-prompt-audit', () => {
   it('agendamento inclui a orientação pra cancelamento feito pelo negócio (não investigar sozinho, escalar)', async () => {
     const res = await fetch(`${baseUrl}/api/tenant-prompt-audit?agent=agendamento`);
     const body = await res.json();
-    expect(body.systemInstruction).toContain('AGENDAMENTO CANCELADO PELO NEGÓCIO');
-    expect(body.systemInstruction).toContain('não tem acesso a nenhum sistema pra isso');
+    expect(body.systemInstruction).toContain('Se relatar que o negócio cancelou ou alterou um horário sem ela pedir');
+    expect(body.systemInstruction).toContain('needsHumanConfirmation como true e não prometa solução');
   });
 
   // TASK-0415 — regressão: getPromptAuditView não passava leadsOnly pra

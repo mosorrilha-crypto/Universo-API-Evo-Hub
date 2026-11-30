@@ -48,6 +48,6 @@ describe('approvedReplyExampleStore', () => {
     ]);
     expect(text).toContain('Quanto custa?');
     expect(text).toContain('A partir de R$100.');
-    expect(text).toContain('aprovadas por um humano');
+    expect(text).toContain('aprovados por um humano');
   });
 });

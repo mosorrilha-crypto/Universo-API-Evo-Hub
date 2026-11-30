@@ -40,7 +40,7 @@ async function deliver(instance: string, id = 'same-id') {
     event: 'messages.upsert', instance,
     data: { key: { id, remoteJid: '595981234567@s.whatsapp.net', fromMe: true }, message: { conversation: 'Teste' } },
   } } as any, res as any, vi.fn());
-  expect(res.status).toHaveBeenCalledWith(200);
+  await vi.waitFor(() => expect(res.status).toHaveBeenCalledWith(200));
 }
 
 describe('IDs Evolution entre empresas', () => {

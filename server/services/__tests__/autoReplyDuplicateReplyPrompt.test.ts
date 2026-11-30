@@ -31,7 +31,9 @@ vi.mock('../conversationStore', () => ({
   getConversationCtwaClid: vi.fn(async () => null),
   recordOutgoingMessage: vi.fn(async () => ({}) as any),
 }));
-vi.mock('../knowledgeBaseStore', () => ({
+vi.mock('../knowledgeBaseStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../knowledgeBaseStore')>();
+  return { ...actual,
   getKnowledgeBase: vi.fn(async () => null),
   getRuntimeKnowledgeBase: vi.fn(async () => ({ knowledgeBase: null, source: 'published_documents' as const })),
   resolveProductPrice: vi.fn(),
@@ -39,7 +41,8 @@ vi.mock('../knowledgeBaseStore', () => ({
   resolveProductPriceAmount: vi.fn(() => 0),
   isNonBookableProduct: vi.fn(() => false),
   findProductDurationMinutes: vi.fn(() => undefined),
-}));
+ };
+});
 
 const { generateAutoReplyForText } = await import('../autoReply');
 
@@ -78,7 +81,7 @@ describe('anti-repetição quando o próprio agente respondeu por último (rajad
       '5567992658072'
     );
 
-    expect(specialistInstruction).toContain('enviada por VOCÊ MESMO (o agente)');
-    expect(specialistInstruction).toContain('NÃO repita o preço nem essa pergunta');
+    expect(specialistInstruction).toContain('apenas acrescentar contexto sobre o mesmo serviço');
+    expect(specialistInstruction).toContain('Só repita preço/período se ela pedir esse dado de novo explicitamente');
   });
 });

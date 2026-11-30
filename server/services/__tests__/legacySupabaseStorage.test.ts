@@ -56,10 +56,10 @@ describe('getLegacySupabaseStorageObject', () => {
     expect(await getLegacySupabaseStorageObject('https://proj.supabase.co', 'key', 'media/inexistente')).toBeNull();
   });
 
-  it('nunca lança em erro de rede — retorna null (melhor esforço)', async () => {
+  it('propaga erro transitório de rede para permitir recuperação', async () => {
     global.fetch = vi.fn(async () => {
       throw new Error('rede fora');
     }) as any;
-    await expect(getLegacySupabaseStorageObject('https://proj.supabase.co', 'key', 'media/msg-1')).resolves.toBeNull();
+    await expect(getLegacySupabaseStorageObject('https://proj.supabase.co', 'key', 'media/msg-1')).rejects.toThrow('rede fora');
   });
 });

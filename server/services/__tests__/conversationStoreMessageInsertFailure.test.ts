@@ -22,6 +22,11 @@ function dbWithMessagesInsertFailure() {
       if (table !== 'messages') return real;
       return {
         ...real,
+        upsert: () => ({
+          then(resolve: (v: { data: null; error: { message: string } }) => any) {
+            return Promise.resolve(resolve({ data: null, error: { message: 'upsert falhou (simulado)' } }));
+          },
+        }),
         insert: () => ({
           then(resolve: (v: { data: null; error: { message: string } }) => any) {
             return Promise.resolve(resolve({ data: null, error: { message: 'insert falhou (simulado)' } }));

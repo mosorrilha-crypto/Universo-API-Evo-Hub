@@ -30,7 +30,9 @@ vi.mock('../conversationStore', () => ({
   getConversationCtwaClid: vi.fn(async () => null),
   recordOutgoingMessage: vi.fn(async () => ({}) as any),
 }));
-vi.mock('../knowledgeBaseStore', () => ({
+vi.mock('../knowledgeBaseStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../knowledgeBaseStore')>();
+  return { ...actual,
   getKnowledgeBase: vi.fn(async () => null),
   getRuntimeKnowledgeBase: vi.fn(async () => ({ knowledgeBase: null, source: 'published_documents' as const })),
   resolveProductPrice: vi.fn(),
@@ -38,7 +40,8 @@ vi.mock('../knowledgeBaseStore', () => ({
   resolveProductPriceAmount: vi.fn(() => 0),
   isNonBookableProduct: vi.fn(() => false),
   findProductDurationMinutes: vi.fn(() => undefined),
-}));
+ };
+});
 
 const getTenantBusinessHours = vi.fn(async () => ({ '0': { open: '09:00', close: '17:00' } }));
 vi.mock('../tenantProfileStore', async () => {

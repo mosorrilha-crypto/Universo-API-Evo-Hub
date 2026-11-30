@@ -12,13 +12,16 @@ import type { GoogleGenAI } from '@google/genai';
 
 vi.mock('../metaSend', () => ({ uploadWhatsAppMedia: vi.fn(), sendWhatsAppMediaMessage: vi.fn() }));
 vi.mock('../conversationStore', () => ({ recordOutgoingMessage: vi.fn(async () => ({}) as any) }));
-vi.mock('../knowledgeBaseStore', () => ({
+vi.mock('../knowledgeBaseStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../knowledgeBaseStore')>();
+  return { ...actual,
   getKnowledgeBase: vi.fn(async () => ({ products: [] })),
   getRuntimeKnowledgeBase: vi.fn(async () => ({ knowledgeBase: { products: [] }, source: 'published_documents' as const })),
   resolveProductPriceAmount: vi.fn(() => 0),
   isNonBookableProduct: vi.fn(() => false),
   findProductDurationMinutes: vi.fn(() => undefined),
-}));
+ };
+});
 
 const { generateAutoReplyForText } = await import('../autoReply');
 
