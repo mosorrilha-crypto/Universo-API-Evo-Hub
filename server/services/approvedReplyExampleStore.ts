@@ -78,14 +78,15 @@ function tokenizeExampleText(value: string): Set<string> {
 export function formatApprovedReplyExamplesForPrompt(examples: ApprovedReplyExample[], query?: string): string {
   if (!examples.length) return '';
   const queryTokens = tokenizeExampleText(query || '');
-  if (!queryTokens.size) return '';
+  const hasQuery = Boolean(query?.trim());
+  if (hasQuery && !queryTokens.size) return '';
   const ranked = examples
     .map((example, index) => {
       const exampleTokens = tokenizeExampleText(example.customerMessage);
       const matches = [...queryTokens].filter((token) => exampleTokens.has(token)).length;
       return { example, matches, index };
     })
-    .filter((candidate) => candidate.matches > 0)
+    .filter((candidate) => hasQuery ? candidate.matches > 0 : true)
     .sort((a, b) => b.matches - a.matches || a.index - b.index)
     .slice(0, MAX_PROMPT_EXAMPLES)
     .map(({ example }) => example);
@@ -97,5 +98,5 @@ export function formatApprovedReplyExamplesForPrompt(examples: ApprovedReplyExam
   const items = ranked
     .map((example) => `- Cliente: "${truncate(example.customerMessage, MAX_EXAMPLE_QUESTION_CHARS)}" → Aprovada: "${truncate(example.approvedReply, MAX_EXAMPLE_REPLY_CHARS)}"`)
     .join('\n');
-  return `Exemplos humanos próximos (use como referência e adapte, não copie):\n${items}`;
+  return `Exemplos aprovados por um humano próximos desta conversa (use como referência; adapte, não copie):\n${items}`;
 }
