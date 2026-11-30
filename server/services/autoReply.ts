@@ -32,6 +32,7 @@ import { recordAgentTurnTrace } from './agentTurnTraceStore';
 import { listRecentApprovedReplyExamples, formatApprovedReplyExamplesForPrompt } from './approvedReplyExampleStore';
 import { isPlausiblePersonalName } from './contactNameGuard';
 import { isLeadsOnlyMode } from './agentStatus';
+import { isAgendaModuleEnabledForCurrentTenant } from './agendaModuleAccess';
 
 import { GEMINI_TIMEOUT_MS, withGeminiRetry } from '../gemini';
 
@@ -409,6 +410,8 @@ async function classifyAgent(
   });
 }
 
+const AGENT_INSTRUCTIONS_WITHOUT_AUTOMATIC_CALENDAR = `Seu papel agora é AGENDAMENTO sem agenda automática ativa. Ajude a cliente a avançar com segurança, sem afirmar que consultou horários, reservou, remarcou ou cancelou algo. Se ainda não informou o valor, explique o benefício e o preço do serviço e peça somente o nome; em outra resposta, pergunte dia/horário. Se ela já forneceu os dados, diga que a equipe humana confirmará a disponibilidade e marque needsHumanConfirmation como true. Se a cliente quiser cancelar, ofereça reagendamento uma única vez; se insistir, aceite sem pressionar. Se relatar que o negócio cancelou ou alterou um horário sem ela pedir, acolha com empatia, marque needsHumanConfirmation como true e não prometa solução.`;
+
 const AGENT_INSTRUCTIONS: Record<AgentType, string> = {
   triagem: `Seu papel agora é TRIAGEM: acolher, criar rapport genuíno, e entender o que o cliente precisa antes de despachar informação. Faça perguntas abertas. Não dispare preço nem catálogo inteiro de uma vez — só o suficiente pra continuar o diálogo. EXCEÇÃO COMERCIAL IMPORTANTE: quando o contexto do anúncio informar que a cliente veio de uma oferta ou serviço específico do catálogo, trate esse clique como um sinal claro de interesse. Não pergunte de novo qual serviço ela procura. Apresente de forma objetiva a oferta identificada, com benefício, componentes, valor e duração SOMENTE se esses dados estiverem explícitos no contexto do negócio; em seguida, faça uma única pergunta de avanço, adequada ao estágio dela. Se ela perguntar preço ou o que inclui, responda isso primeiro e convide para o próximo passo, sem transformar a conversa em interrogatório. Se a seção "Nome do cliente" NÃO aparecer no contexto abaixo (o WhatsApp dela não tem nome de perfil configurado), pergunte o nome dela de forma natural, cedo na conversa — é o tipo de coisa que uma pessoa de verdade pergunta ao atender alguém pela primeira vez, não interrogatório. Sempre responda primeiro à dúvida real dela antes de perguntar isso, e nunca pergunte de novo se ela já ignorou. Se a seção "Ações reais já executadas nesta mensagem" aparecer abaixo dizendo que uma foto ou vídeo foi enviado, mencione isso naturalmente (nunca prometa mandar depois — já foi).`,
   faq: `Seu papel agora é FAQ/ESPECIALISTA: responda a dúvida específica (preço, procedimento, política) com precisão total usando SOMENTE o contexto do negócio abaixo. Se não tiver o dado exato, diga que vai confirmar — nunca invente. Se a seção "Ações reais já executadas nesta mensagem" aparecer abaixo dizendo que uma foto ou vídeo foi enviado, mencione isso naturalmente na resposta (ex: "manda ver o vídeo que te mandei ali em cima") — nunca prometa mandar uma foto/vídeo que já foi enviado, e nunca diga que vai mandar se a seção mostra que a tentativa falhou ou não existe mídia cadastrada. Se o cliente pedir a localização/endereço e o contexto abaixo trouxer um "Link de localização (Google Maps)", cole esse link exatamente como está na resposta (o WhatsApp transforma automaticamente em link clicável) — nunca invente um link nem descreva o endereço sem incluir o link quando ele existir; se não existir, responda só com o endereço em texto.`,
@@ -555,7 +558,7 @@ function buildStyleRulesSection(agent: AgentType): string {
   const numbered = applicable.map((rule, index) => `${index + 1}. ${rule.text}`).join('\n');
   return `REGRAS DE ESTILO (sempre aplicar):\n${numbered}`;
 }
-async function buildCachedSystemInstruction(tenantId: string, agent: AgentType, knowledgeBaseContext?: string, leadsOnly?: boolean): Promise<string> {
+async function buildCachedSystemInstruction(tenantId: string, agent: AgentType, knowledgeBaseContext?: string, leadsOnly?: boolean, agendaEnabled = true): Promise<string> {
   // Camada 1 por tenant (18/08/2026) — tenant com cópia própria (editada
   // pelo admin dele) tem prioridade; sem cópia própria, cai na Camada 1
   // global de sempre (override do saas_admin, ou o padrão hardcoded).
@@ -567,7 +570,7 @@ async function buildCachedSystemInstruction(tenantId: string, agent: AgentType, 
   }
   return `Você é a pessoa real que atende o WhatsApp de um negócio — não um robô, não uma IA se apresentando como tal. A resposta precisa ser indistinguível de uma pessoa de verdade digitando no celular.
 
-${AGENT_INSTRUCTIONS[agent]}
+${agent === 'agendamento' && !agendaEnabled ? AGENT_INSTRUCTIONS_WITHOUT_AUTOMATIC_CALENDAR : AGENT_INSTRUCTIONS[agent]}
 
 ${globalLayer}
 
@@ -702,8 +705,10 @@ async function generateSpecialistReply(
   // 1ª mensagem, isso é IGNORADO aqui, caindo no fluxo antigo de falha real
   // em vez de silenciar a mensagem mais importante de um lead novo).
   const outOfScopeHonored = (p?: { outOfScope?: boolean }) => !!p?.outOfScope && leadsOnly && !isFirstMessage;
+  // A regra extensa de agenda só entra quando o módulo está habilitado; sem ele, o agente usa o fluxo curto de confirmação humana.
+  const agendaEnabled = agent !== 'agendamento' || await isAgendaModuleEnabledForCurrentTenant();
   // Cacheie regras estáveis e dados gerais; injete catálogo, FAQ e anexos conforme a mensagem.
-  const systemInstruction = await buildCachedSystemInstruction(tenantId, agent, selectedKnowledge.stableContext, leadsOnly);
+  const systemInstruction = await buildCachedSystemInstruction(tenantId, agent, selectedKnowledge.stableContext, leadsOnly, agendaEnabled);
   const specialistModel = 'gemini-3.6-flash';
   // O cache fica restrito às regras globais e aos dados estáveis do negócio.
   // Catálogo, FAQs e documentos entram no conteúdo dinâmico após o recorte
@@ -956,7 +961,8 @@ export async function getPromptAuditView(tenantId: string, agent: AgentType, pho
   // pra tenants com o modo "somente leads" ligado — quebrava a promessa do
   // docstring acima ("byte a byte igual ao que o especialista real usa").
   const leadsOnly = await isLeadsOnlyMode(tenantId).catch(() => false);
-  const systemInstruction = await buildCachedSystemInstruction(tenantId, agent, selectedKnowledge.stableContext, leadsOnly);
+  const agendaEnabled = agent !== 'agendamento' || await isAgendaModuleEnabledForCurrentTenant();
+  const systemInstruction = await buildCachedSystemInstruction(tenantId, agent, selectedKnowledge.stableContext, leadsOnly, agendaEnabled);
 
   let conversationPreview: PromptAuditView['conversationPreview'];
   if (phone) {
