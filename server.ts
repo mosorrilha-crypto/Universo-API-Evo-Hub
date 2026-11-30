@@ -38,6 +38,7 @@ import { startBroadcastSenderJob, runBroadcastSenderTick, type BroadcastSenderJo
 import { startEvolutionConnectionAlertJob } from './server/services/evolutionConnectionAlertJob';
 import { startPaymentPendingAlertJob } from './server/services/paymentPendingAlertJob';
 import { startHeldAppointmentExpiryJob } from './server/services/heldAppointmentExpiryJob';
+import { startProcessedWebhookCleanupJob } from './server/services/processedWebhookCleanupJob';
 import { startRecurringExpenseJob } from './server/services/recurringExpenseJob';
 import { reconcileOrphanedAgentEvalRuns } from './server/services/agentEvalRunStore';
 import { initWebPush } from './server/services/webPush';
@@ -279,6 +280,7 @@ async function startServer() {
     supabaseUrl: config.supabaseUrl,
     supabaseKey: config.supabaseKey,
   });
+  startProcessedWebhookCleanupJob();
 
   // Job em background que verifica a agenda real e manda lembretes de
   // WhatsApp na véspera/dia do horário marcado. Ver server/services/reminderJob.ts.
@@ -342,6 +344,7 @@ async function startServer() {
   startEvolutionConnectionAlertJob({
     metaAccessToken: config.metaAccessToken,
     metaPhoneNumberId: config.metaPhoneNumberId,
+    publicBaseUrl: config.publicBaseUrl,
   });
 
   // Job em background que alerta o operador quando um pagamento fica

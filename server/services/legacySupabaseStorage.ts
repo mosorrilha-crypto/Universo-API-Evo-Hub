@@ -9,8 +9,9 @@
  * que o app passasse a procurar só no R2.
  *
  * Escrita nunca usa isso — upload novo vai só pro R2 (objectStorage.ts).
- * Puramente leitura, melhor esforço: qualquer falha (config ausente, URL
- * inválida, 404, erro de rede) retorna null, nunca lança.
+ * Puramente leitura: ausência real continua retornando null; falhas de
+ * configuração/rede/Storage propagam para a rota responder 5xx em vez de
+ * apresentar uma indisponibilidade do backend como mídia inexistente.
  */
 const LEGACY_STORAGE_TIMEOUT_MS = 10_000;
 
@@ -35,12 +36,14 @@ export async function getLegacySupabaseStorageObject(
       headers: { apikey: supabaseKey, Authorization: `Bearer ${supabaseKey}` },
       signal: controller.signal,
     });
-    if (!res.ok) return null;
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Legacy Supabase Storage HTTP ${res.status}`);
     const buffer = Buffer.from(await res.arrayBuffer());
     const contentType = res.headers.get('content-type') || 'application/octet-stream';
     return { buffer, contentType };
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof Error) throw error;
+    throw new Error('Falha de rede ao consultar Legacy Supabase Storage.');
   } finally {
     clearTimeout(timeout);
   }

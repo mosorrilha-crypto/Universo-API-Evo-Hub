@@ -59,6 +59,16 @@ async function fetchConnectionState(apiUrl: string, apiKey: string, instanceName
   return data?.instance?.state || data?.state || 'unknown';
 }
 
+async function fetchWebhookConfiguration(apiUrl: string, apiKey: string, instanceName: string): Promise<any> {
+  const res = await fetch(`${apiUrl.replace(/\/$/, '')}/webhook/find/${encodeURIComponent(instanceName)}`, {
+    headers: { apikey: apiKey },
+    signal: AbortSignal.timeout(CONNECTION_STATE_TIMEOUT_MS),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return data?.webhook || data;
+}
+
 async function updateCredentialRow(
   tenantId: string,
   patch: Partial<Pick<EvolutionCredentialRow, 'last_connection_state' | 'disconnected_since' | 'disconnected_alert_sent_at'>>
@@ -73,20 +83,44 @@ export interface EvolutionConnectionAlertJobDeps {
   metaPhoneNumberId?: string;
   intervalMs?: number;
   disconnectedThresholdMs?: number;
+  publicBaseUrl?: string;
 }
 
 async function checkOneTenant(row: EvolutionCredentialRow, deps: EvolutionConnectionAlertJobDeps): Promise<void> {
   const thresholdMs = deps.disconnectedThresholdMs ?? DEFAULT_DISCONNECTED_THRESHOLD_MS;
-  let state: string;
+  let connectionState = 'unknown';
+  let webhookConfiguration: any = null;
+  let webhookApiUnavailable = false;
+  const apiKey = decryptSecret(row.api_key);
   try {
-    state = await fetchConnectionState(row.api_url, decryptSecret(row.api_key), row.instance_name);
+    connectionState = await fetchConnectionState(row.api_url, apiKey, row.instance_name);
   } catch (err) {
-    console.warn(`⚠️  [Alerta conexão WhatsApp] tenant=${row.tenant_id} falha ao consultar estado da instância "${row.instance_name}":`, (err as Error).message);
-    // Não presume que a sessão foi deslogada. Porém, falhas persistentes da
-    // API também impedem operação e precisam do mesmo período de tolerância
-    // e alerta por episódio usado numa sessão fechada.
-    state = 'api_unavailable';
+    console.warn(`⚠️  [Alerta Evolution] tenant=${row.tenant_id} falha ao consultar sessão da instância "${row.instance_name}":`, (err as Error).message);
+    connectionState = 'api_unavailable';
   }
+  try {
+    webhookConfiguration = await fetchWebhookConfiguration(row.api_url, apiKey, row.instance_name);
+  } catch (err) {
+    console.warn(`⚠️  [Alerta Evolution] tenant=${row.tenant_id} falha ao consultar webhook da instância "${row.instance_name}":`, (err as Error).message);
+    webhookApiUnavailable = true;
+  }
+
+  const expectedWebhookUrl = deps.publicBaseUrl
+    ? `${deps.publicBaseUrl.replace(/\/$/, '')}/api/webhooks/evolution`
+    : undefined;
+  const webhookEvents = Array.isArray(webhookConfiguration?.events) ? webhookConfiguration.events : [];
+  const configuredUrl = webhookConfiguration?.url;
+  const webhookConfigured = Boolean(
+    expectedWebhookUrl
+    && webhookConfiguration?.enabled === true
+    && typeof configuredUrl === 'string'
+    && configuredUrl.replace(/\/$/, '') === expectedWebhookUrl
+    && webhookEvents.includes('MESSAGES_UPSERT')
+    && webhookConfiguration?.webhookByEvents !== true,
+  );
+  const state = connectionState === 'open'
+    ? webhookApiUnavailable ? 'webhook_api_unavailable' : webhookConfigured ? 'open' : 'webhook_misconfigured'
+    : connectionState;
 
   if (state === 'open') {
     // Reconectou (ou nunca esteve desconectado) — limpa qualquer episódio de queda em aberto pra poder alertar de novo numa queda futura.
@@ -120,11 +154,16 @@ async function checkOneTenant(row: EvolutionCredentialRow, deps: EvolutionConnec
   const disconnectedMinutes = Math.round((now - disconnectedSinceMs) / 60000);
 
   // Canal 1: push pro PWA do atendente — mesmo padrão dos outros alertas, nunca lança (sendPushToTenant engole erro de assinatura individual).
+  const webhookProblem = state === 'webhook_misconfigured' || state === 'webhook_api_unavailable';
   await sendPushToTenant(row.tenant_id, {
-    title: state === 'api_unavailable' ? '🔌 Evolution API indisponível' : '🔌 WhatsApp desconectado',
+    title: webhookProblem ? '⚠️ Webhook Evolution com problema' : state === 'api_unavailable' ? '🔌 Evolution API indisponível' : '🔌 WhatsApp desconectado',
     body: state === 'api_unavailable'
-      ? `${tenantName} — sem acesso à Evolution API há ${disconnectedMinutes}min. Verifique o servidor e as credenciais em Configurações; o estado da sessão não pôde ser confirmado.`
-      : `${tenantName} — sem conexão há ${disconnectedMinutes}min. Mensagens de clientes podem não estar chegando. Reconecte em Configurações.`,
+      ? `${tenantName} — a Evolution API está inacessível há ${disconnectedMinutes}min; não foi possível confirmar a sessão nem o recebimento de mensagens.`
+      : state === 'webhook_api_unavailable'
+      ? `${tenantName} — a sessão está aberta, mas a configuração do webhook não pôde ser consultada há ${disconnectedMinutes}min.`
+      : state === 'webhook_misconfigured'
+      ? `${tenantName} — a sessão está aberta, mas o webhook não aponta para o endpoint esperado ou não inclui MESSAGES_UPSERT. Mensagens recebidas podem não chegar ao Universo.`
+      : `${tenantName} — sem conexão há ${disconnectedMinutes}min. Mensagens podem não estar chegando; reconecte em Configurações.`,
     tag: `evolution-disconnected-${row.tenant_id}`,
   });
 

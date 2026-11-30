@@ -17,6 +17,8 @@ export interface ServerConfig {
   /** Segredo do App Meta usado para validar HMAC dos POSTs de webhook. Obrigatório em produção. */
   metaAppSecret?: string;
   geminiApiKey?: string;
+  /** Teto diário estimado por tenant em USD; vazio mantém compatibilidade sem bloqueio. */
+  geminiDailyBudgetUSD?: number;
   /** Chave do Groq — primeira tentativa (mais barata/rápida) na classificação do router; sem ela, o router usa só o Gemini como sempre. */
   groqApiKey?: string;
   /** Token de acesso à Graph API pra baixar mídia (diferente do META_APP_SECRET usado no HMAC). */
@@ -106,6 +108,7 @@ export function loadConfig(): ServerConfig {
     metaWebhookVerifyToken,
     metaAppSecret,
     geminiApiKey: process.env.GEMINI_API_KEY,
+    geminiDailyBudgetUSD: parseOptionalPositiveNumber(process.env.GEMINI_DAILY_BUDGET_USD),
     groqApiKey: process.env.GROQ_API_KEY,
     metaAccessToken: process.env.META_ACCESS_TOKEN,
     metaPhoneNumberId: process.env.META_PHONE_NUMBER_ID,
@@ -120,4 +123,13 @@ export function loadConfig(): ServerConfig {
     vapidPrivateKey: process.env.VAPID_PRIVATE_KEY,
     vapidSubject: process.env.VAPID_SUBJECT || 'mailto:suporte@universo.ai',
   };
+}
+
+function parseOptionalPositiveNumber(value: string | undefined): number | undefined {
+  if (!value?.trim()) return undefined;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error('GEMINI_DAILY_BUDGET_USD deve ser um número maior que zero.');
+  }
+  return parsed;
 }

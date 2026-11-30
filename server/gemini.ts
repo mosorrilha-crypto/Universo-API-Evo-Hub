@@ -1,5 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import type { ServerConfig } from './config';
+import { actualGeminiCallCost, estimateGeminiCallCost, releaseAiSpend, reserveAiSpend, settleAiSpend } from './services/aiSpendBudget';
 
 let aiClient: GoogleGenAI | null = null;
 
@@ -14,6 +15,20 @@ export function getGeminiClient(config: ServerConfig): GoogleGenAI | null {
         },
       },
     });
+    if (config.geminiDailyBudgetUSD) {
+      const originalGenerateContent = aiClient.models.generateContent.bind(aiClient.models);
+      (aiClient.models as any).generateContent = async (request: any) => {
+        const reservation = await reserveAiSpend(estimateGeminiCallCost(request), config.geminiDailyBudgetUSD);
+        try {
+          const response = await originalGenerateContent(request);
+          await settleAiSpend(reservation, actualGeminiCallCost(request, response));
+          return response;
+        } catch (error) {
+          await releaseAiSpend(reservation);
+          throw error;
+        }
+      };
+    }
   }
   return aiClient;
 }
@@ -50,6 +65,7 @@ export async function withGeminiRetry<T>(makeCall: () => Promise<T>, timeoutMs: 
       return await withTimeout(makeCall(), timeoutMs);
     } catch (err) {
       lastErr = err;
+      if (err && typeof err === 'object' && 'name' in err && err.name === 'AiDailyBudgetExceededError') throw err;
       const backoffMs = GEMINI_RETRY_BACKOFF_MS[attempt];
       if (backoffMs === undefined) break;
       console.warn(`⚠️  Gemini falhou (tentativa ${attempt + 1}/${GEMINI_RETRY_BACKOFF_MS.length + 1}), tentando de novo em ${backoffMs}ms:`, (err as Error)?.message || err);
