@@ -13,3 +13,10 @@
  * trocar por resolução real.
  */
 export const LEGACY_DEFAULT_TENANT_ID = '11111111-1111-1111-1111-111111111111';
+
+/** Tenant that owns the shared Meta WhatsApp number during an explicit Evolution-to-Meta cutover. */
+export const META_SHARED_TENANT_ID = process.env.META_SHARED_TENANT_ID?.trim() || undefined;
+
+export function isMetaSharedTenant(tenantId: string): boolean {
+  return Boolean(META_SHARED_TENANT_ID && tenantId === META_SHARED_TENANT_ID);
+}
