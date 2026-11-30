@@ -67,9 +67,9 @@ export async function listRecentApprovedReplyExamples(tenantId: string, limit = 
 function tokenizeExampleText(value: string): Set<string> {
   return new Set(
     value.normalize('NFD')
-      .replace(/\\p{Diacritic}/gu, '')
+      .replace(/\p{Diacritic}/gu, '')
       .toLocaleLowerCase('pt-BR')
-      .split(/[^\\p{L}\\p{N}]+/u)
+      .split(/[^\p{L}\p{N}]+/u)
       .filter((token) => token.length >= 3 && !EXAMPLE_MATCH_STOP_WORDS.has(token))
   );
 }
@@ -95,6 +95,6 @@ export function formatApprovedReplyExamplesForPrompt(examples: ApprovedReplyExam
   );
   const items = ranked
     .map((example) => `- Cliente: "${truncate(example.customerMessage, MAX_EXAMPLE_QUESTION_CHARS)}" → Aprovada: "${truncate(example.approvedReply, MAX_EXAMPLE_REPLY_CHARS)}"`)
-    .join('\\n');
-  return `Exemplos humanos próximos (use como referência e adapte, não copie):\\n${items}`;
+    .join('\n');
+  return `Exemplos humanos próximos (use como referência e adapte, não copie):\n${items}`;
 }
