@@ -1025,6 +1025,7 @@ export const App: React.FC = () => {
                 assignedOperator: crmLead.assignedOperator,
                 crmNotes: crmLead.notes,
                 crmTasks: crmLead.tasks,
+                crmVersion: crmLead.crmVersion,
                 isReal: true,
                 hasConversation: crmLead.hasConversation,
               } as LeadInfo);
@@ -1131,19 +1132,22 @@ export const App: React.FC = () => {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            expectedUpdatedAt: updatedLead.crmVersion ?? null,
             name: updatedLead.name,
             email: updatedLead.email,
             stage: updatedLead.crmStage,
-            dealValue: updatedLead.dealValue,
+            dealValue: updatedLead.dealValue ?? null,
             assignedOperator: updatedLead.assignedOperator,
             notes: updatedLead.crmNotes,
             tasks: updatedLead.crmTasks,
           }),
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const saved = await res.json();
+        if (!res.ok) throw new Error(saved.error || `HTTP ${res.status}`);
+        updatedLead = { ...updatedLead, crmVersion: saved.leadState.updatedAt };
       } catch (err) {
         console.error('Falha ao salvar CRM no servidor:', err);
-        showToast('Não foi possível salvar essa alteração no servidor. Tente de novo.');
+        showToast(err instanceof Error ? err.message : 'Não foi possível salvar essa alteração no servidor.');
         return false;
       }
     }

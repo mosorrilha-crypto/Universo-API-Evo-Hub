@@ -188,3 +188,20 @@ describe('Interrupção e efeitos de agenda', () => {
     expect(compensateApprovedCalendarExecution).toHaveBeenCalledTimes(sentBubblesCount === 0 ? 1 : 0);
   });
 });
+
+
+describe('Falhas comuns depois de ação de agenda', () => {
+  it.each([{ sent: 0, uncertain: false, compensate: true }, { sent: 1, uncertain: false, compensate: false }, { sent: 0, uncertain: true, compensate: false }])('preserva agenda conforme entrega $sent / incerta $uncertain', async ({ sent, uncertain, compensate }) => {
+    vi.useFakeTimers();
+    const { AutomaticDeliveryError } = await import('../../services/sendBubbles');
+    const phone = '595981615229';
+    getConversation.mockResolvedValue({ phone, messages: [], updatedAt: 'x', unreadCount: 0 } as any);
+    generateAutoReplyForText.mockResolvedValue(draftResult(['Resposta']));
+    executeApprovedCalendarActions.mockResolvedValue({ hadError: false, summaries: [], action: { name: 'criar_pre_reserva', args: {} } });
+    sendBubbles.mockRejectedValueOnce(new AutomaticDeliveryError(new Error('database unavailable'), sent, uncertain));
+    await fetch(`${baseUrl}/webhook`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(metaTextPayload(phone, `failed-${sent}-${uncertain}`, 'Hola')) });
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(executeApprovedCalendarActions).toHaveBeenCalledTimes(1);
+    expect(compensateApprovedCalendarExecution).toHaveBeenCalledTimes(compensate ? 1 : 0);
+  });
+});

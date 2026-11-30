@@ -1,3 +1,4 @@
+import { evolutionMediaReference } from '../services/evolutionMessageId';
 import { getAiReadiness } from '../services/aiReadiness';
 import { Router, type RequestHandler, type Response } from 'express';
 import crypto from 'crypto';
@@ -344,17 +345,21 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
       .select('media_source_provider, media_source_ref, media_attempts')
       .eq('tenant_id', tenantId).eq('id', messageId).maybeSingle();
     if (error) throw error;
-    const ref = source?.media_source_ref as Record<string, any> | null;
+    // Registros anteriores à persistência da origem ainda preservam instância e
+    // ID no namespace. A validação do tenant abaixo também vale para esse fallback.
+    const legacyReference = !source?.media_source_ref ? evolutionMediaReference(messageId) : null;
+    const ref = (source?.media_source_ref || legacyReference) as Record<string, any> | null;
+    const sourceProvider = legacyReference ? 'evolution' : source?.media_source_provider;
     if (!ref) return res.status(409).json({ error: 'A origem da mídia não está disponível para nova tentativa.' });
 
     let downloaded: { base64: string; mimeType: string };
-    if (source.media_source_provider === 'meta' && typeof ref.mediaId === 'string') {
+    if (sourceProvider === 'meta' && typeof ref.mediaId === 'string') {
       const resolved = await resolveTenantByPhoneNumberId(ref.phoneNumberId, { metaAccessToken, metaPhoneNumberId });
       if (!resolved.tenantId || resolved.tenantId !== tenantId || resolved.unknownChannel) {
         return res.status(409).json({ error: 'Não foi possível validar o número de origem da mídia.' });
       }
       downloaded = await withMediaDownloadRetry(() => downloadMetaMedia(ref.mediaId, resolved.metaAccessToken));
-    } else if (source.media_source_provider === 'evolution' && typeof ref.instanceName === 'string' && ref.messageKey) {
+    } else if (sourceProvider === 'evolution' && typeof ref.instanceName === 'string' && ref.messageKey) {
       const resolved = await resolveTenantByEvolutionInstance(ref.instanceName, { evolutionInstanceName, evolutionApiUrl, evolutionApiKey });
       if (!resolved.tenantId || resolved.tenantId !== tenantId || resolved.unknownChannel) {
         return res.status(409).json({ error: 'Não foi possível validar a instância de origem da mídia.' });
@@ -371,6 +376,12 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
       error: stored ? undefined : 'O download foi concluído, mas o armazenamento não aceitou o arquivo.',
     });
     if (!stored) return res.status(503).json({ error: 'A mídia foi baixada, mas não pôde ser salva agora.' });
+    if (legacyReference) {
+      const { error: referenceError } = await getDb().from('messages')
+        .update({ media_source_provider: 'evolution', media_source_ref: legacyReference })
+        .eq('tenant_id', tenantId).eq('id', messageId);
+      if (referenceError) console.warn('[Recuperação de mídia] Não foi possível persistir a referência recuperada.');
+    }
     return res.status(200).json({ success: true });
   }));
 

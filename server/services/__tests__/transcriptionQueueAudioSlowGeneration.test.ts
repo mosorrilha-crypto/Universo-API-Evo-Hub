@@ -18,9 +18,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const generateAutoReplyForText = vi.fn();
+const executeApprovedMediaAction = vi.fn(async () => ({ sent: true }));
+const updateAgentTurnTraceOutcome = vi.fn(async () => {});
+vi.mock('../agentTurnTraceStore', async importOriginal => ({ ...await importOriginal<typeof import('../agentTurnTraceStore')>(), updateAgentTurnTraceOutcome }));
 vi.mock('../autoReply', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../autoReply')>();
-  return { ...actual, generateAutoReplyForText };
+  return { ...actual, generateAutoReplyForText, executeApprovedMediaAction };
 });
 
 const getConversation = vi.fn(async () => null);
@@ -123,6 +126,8 @@ function makeAudioJob(messageId: string) {
 }
 
 beforeEach(() => {
+  executeApprovedMediaAction.mockClear();
+  updateAgentTurnTraceOutcome.mockClear();
   transcriptionCallCount = 0;
   generateAutoReplyForText.mockClear();
   getConversation.mockClear();
@@ -201,5 +206,20 @@ describe('Áudio respeita intervenção humana', () => {
     finish!(draftResult(['Resposta antiga']));
     await vi.advanceTimersByTimeAsync(100);
     expect(sendBubbles).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('Áudio — mídia e rastreabilidade', () => {
+  it('resolve credenciais Evolution, entrega mídia aprovada e conclui o trace pelo ID de entrada', async () => {
+    getConversation.mockResolvedValue({ phone: PHONE, messages: [], updatedAt: 'x', unreadCount: 0 } as any);
+    const action = { kind: 'foto', mediaName: 'Exemplo', buffer: Buffer.from('fake'), mimeType: 'image/png', filename: 'foto.png' };
+    generateAutoReplyForText.mockResolvedValueOnce({ ...draftResult(['Aqui está']), deferredMediaAction: action });
+    await processJob(makeAudioJob('audio-media') as any, { getAi: () => ({} as any) });
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(generateAutoReplyForText.mock.calls[0][9]).toMatchObject({ provider: 'evolution', evolutionInstanceName: 'inst-1' });
+    expect(generateAutoReplyForText.mock.calls[0][10]).toBe('audio-media');
+    expect(executeApprovedMediaAction).toHaveBeenCalledWith(TENANT_ID, PHONE, expect.objectContaining({ provider: 'evolution' }), action, expect.any(Function));
+    expect(updateAgentTurnTraceOutcome).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'audio-media', finalSendStatus: 'sent', outputMessageIds: [expect.any(String)] }));
   });
 });

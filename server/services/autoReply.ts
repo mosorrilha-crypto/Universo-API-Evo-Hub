@@ -681,7 +681,7 @@ async function generateSpecialistReply(
    * comportamento antigo, mais conservador.
    */
   specialistInvokedBefore?: boolean
-): Promise<{ phase: ConversationPhase; bubbles: string[]; needsHumanConfirmation: boolean; capturedClientName?: string; pendingOwnerReview?: string; awaitingCustomerChoice?: string; interestedService?: string; outOfScope?: boolean } | null> {
+): Promise<{ phase: ConversationPhase; bubbles: string[]; needsHumanConfirmation: boolean; capturedClientName?: string; pendingOwnerReview?: string; awaitingCustomerChoice?: string; interestedService?: string; outOfScope?: boolean; provider?: 'gemini' | 'groq'; model?: string } | null> {
   const historyText = buildHistoryText(history);
   const knowledgeQuery = [
     text,
@@ -822,6 +822,7 @@ async function generateSpecialistReply(
   // Qualquer falha (rede, timeout, JSON malformado) cai pro Gemini de
   // sempre, sem propagar erro — a resposta ao cliente nunca deve depender
   // do Groq dar certo.
+  let specialistProvider: 'gemini' | 'groq' = 'gemini';
   let parsed: SpecialistParsed | undefined;
   if (groqApiKey) {
     const flattenedUserContent =
@@ -871,6 +872,7 @@ async function generateSpecialistReply(
           throw new Error(`Groq retornou resposta do especialista sem "bubbles" válidas: ${JSON.stringify(groqParsed)}`);
         }
         parsed = groqParsed as SpecialistParsed;
+        specialistProvider = 'groq';
       } catch (err) {
         console.warn(`⚠️  [Especialista] Groq falhou (tenant=${tenantId}, agent=${agent}), caindo pro Gemini:`, (err as Error)?.message || err);
       }
@@ -928,7 +930,7 @@ async function generateSpecialistReply(
   const pendingOwnerReview = typeof parsed.pendenteAvaliacao === 'string' && parsed.pendenteAvaliacao.trim() ? parsed.pendenteAvaliacao.trim() : undefined;
   const awaitingCustomerChoice = typeof parsed.aguardandoCliente === 'string' && parsed.aguardandoCliente.trim() ? parsed.aguardandoCliente.trim() : undefined;
   const interestedService = typeof parsed.servicoInteresse === 'string' && parsed.servicoInteresse.trim() ? parsed.servicoInteresse.trim() : undefined;
-  return { phase, bubbles, needsHumanConfirmation: !!parsed.needsHumanConfirmation, capturedClientName, pendingOwnerReview, awaitingCustomerChoice, interestedService };
+  return { phase, bubbles, provider: specialistProvider, model: specialistProvider === 'groq' ? GROQ_SPECIALIST_MODEL : specialistModel, needsHumanConfirmation: !!parsed.needsHumanConfirmation, capturedClientName, pendingOwnerReview, awaitingCustomerChoice, interestedService };
 }
 
 export interface PromptAuditView {
@@ -2792,8 +2794,8 @@ export async function generateAutoReplyForText(
           toolSummaries: contextParts,
           needsHumanConfirmation,
           escalationId: finalContextPack.liveState.escalation?.id,
-          provider: 'gemini',
-          model: 'gemini-3.6-flash',
+          provider: specialist.provider,
+          model: specialist.model,
           latencyMs: routerElapsedMs,
           outcome: traceOutcome,
         }).catch((err) =>
@@ -2805,6 +2807,15 @@ export async function generateAutoReplyForText(
     return { ...specialist, bubbles, needsHumanConfirmation, stopAutoReply, agent, routerElapsedMs, quickReplyOptions, deferredCalendarActions, deferredMediaAction };
   } catch (err) {
     console.warn('Gemini Auto-Reply (texto) error:', err);
+    if (phone && messageId) {
+      try {
+        await recordAgentTurnTrace({ tenantId, phone, messageId, routerDecision: 'generation_failed',
+          contextPackVersion: 'generation-failed-v1', reasoningSummary: 'Geração não concluída; atendimento requer revisão.',
+          needsHumanConfirmation: true, outcome: 'generation_failed', finalSendStatus: 'generation_failed' });
+      } catch (traceError) {
+        console.warn('[Agent Trace] Falha ao registrar geração interrompida:', traceError instanceof Error ? traceError.message : String(traceError));
+      }
+    }
     return null;
   }
 }

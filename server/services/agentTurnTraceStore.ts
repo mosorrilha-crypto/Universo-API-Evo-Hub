@@ -43,6 +43,7 @@ export interface RecordAgentTurnTraceInput {
   latencyMs?: number | null;
   estimatedCostUsd?: number | null;
   outcome?: string | null;
+  finalSendStatus?: FinalSendStatus;
 }
 
 const SENSITIVE_KEY = /(?:password|secret|token|authorization|credential|access[_-]?key|base64|media|audio|image|video|file|receipt|comprovante|prompt|history|message|text|content|phone|email|name|address)/i;
@@ -183,6 +184,7 @@ export async function recordAgentTurnTrace(input: RecordAgentTurnTraceInput): Pr
     latency_ms: normalizeOptionalNumber(input.latencyMs),
     estimated_cost_usd: normalizeOptionalNumber(input.estimatedCostUsd),
     outcome: normalizeText(input.outcome, 120),
+    ...(input.finalSendStatus ? { final_send_status: input.finalSendStatus } : {}),
   };
 
   const query = payload.message_id
@@ -194,7 +196,7 @@ export async function recordAgentTurnTrace(input: RecordAgentTurnTraceInput): Pr
 }
 
 export type ReviewStatus = 'blocked' | 'approved' | 'approved_with_correction';
-export type FinalSendStatus = 'sent' | 'not_sent_blocked' | 'not_sent_calendar_error' | 'send_failed' | 'interrupted';
+export type FinalSendStatus = 'sent' | 'not_sent_blocked' | 'not_sent_calendar_error' | 'send_failed' | 'interrupted' | 'generation_failed' | 'superseded';
 
 export interface UpdateAgentTurnTraceOutcomeInput {
   tenantId: string;

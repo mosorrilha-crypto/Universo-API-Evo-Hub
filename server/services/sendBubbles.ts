@@ -50,6 +50,21 @@ function calcularAtrasoDigitacao(texto: string, phase: ConversationPhase): numbe
  * Reativa o indicador "digitando..." antes de cada bolha (ele expira em 25s,
  * então uma resposta com várias bolhas precisa renová-lo a cada uma).
  */
+export class AutomaticDeliveryError extends Error {
+  readonly metaErrorCode?: number;
+  constructor(public readonly originalError: unknown, public readonly sentBubbles: number, public readonly deliveryUncertain: boolean) {
+    super(originalError instanceof Error ? originalError.message : String(originalError));
+    this.name = 'AutomaticDeliveryError';
+    if (originalError && typeof originalError === 'object' && 'metaErrorCode' in originalError && typeof originalError.metaErrorCode === 'number') this.metaErrorCode = originalError.metaErrorCode;
+  }
+}
+
+export function mayHaveDelivered(error: unknown): boolean {
+  return error instanceof AutomaticDeliveryError
+    ? error.sentBubbles > 0 || error.deliveryUncertain
+    : error instanceof AutoReplyInterruptedError && error.sentBubbles > 0;
+}
+
 export async function sendBubbles(
   channel: OutboundChannel,
   to: string,
@@ -83,35 +98,48 @@ export async function sendBubbles(
       throw error;
     }
   };
-  for (const [index, bubble] of bubbles.entries()) {
-    if (!bubble.trim()) continue;
-    await revalidate();
-    if (isEvolution) {
-      await showEvolutionTyping(channel.evolutionInstanceName, channel.evolutionApiUrl, channel.evolutionApiKey);
-    } else if (isInstagram) {
-      await showInstagramTyping(channel.instagramAccountId, channel.accessToken, to);
-    } else {
-      await markAsReadAndShowTyping(channel.phoneNumberId, channel.accessToken, incomingMessageId);
-    }
-    const delay = Math.max(0, calcularAtrasoDigitacao(bubble, phase) - remainingCompensation);
-    remainingCompensation = 0; // só desconta da primeira bolha
-    await new Promise((resolve) => setTimeout(resolve, delay));
-    await revalidate();
-    const isLastBubble = index === bubbles.length - 1;
-    if (isLastBubble && quickReplyOptions && !isEvolution && !isInstagram) {
-      await sendWhatsAppInteractiveButtons(channel.phoneNumberId, channel.accessToken, to, quickReplyOptions.bodyText, quickReplyOptions.buttons);
+  let deliveryUncertain = false;
+  try {
+    for (const [index, bubble] of bubbles.entries()) {
+      if (!bubble.trim()) continue;
+      await revalidate();
+      if (isEvolution) {
+        await showEvolutionTyping(channel.evolutionInstanceName, channel.evolutionApiUrl, channel.evolutionApiKey);
+      } else if (isInstagram) {
+        await showInstagramTyping(channel.instagramAccountId, channel.accessToken, to);
+      } else {
+        await markAsReadAndShowTyping(channel.phoneNumberId, channel.accessToken, incomingMessageId);
+      }
+      const delay = Math.max(0, calcularAtrasoDigitacao(bubble, phase) - remainingCompensation);
+      remainingCompensation = 0; // só desconta da primeira bolha
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      await revalidate();
+      const isLastBubble = index === bubbles.length - 1;
+      if (isLastBubble && quickReplyOptions && !isEvolution && !isInstagram) {
+        deliveryUncertain = true;
+        await sendWhatsAppInteractiveButtons(channel.phoneNumberId, channel.accessToken, to, quickReplyOptions.bodyText, quickReplyOptions.buttons);
+        deliveryUncertain = false;
+        sentBubbles += 1;
+        await onBubbleSent(quickReplyOptions.bodyText);
+        continue;
+      }
+      deliveryUncertain = true;
+      if (isEvolution) {
+        await sendEvolutionTextMessage(channel.evolutionInstanceName, channel.evolutionApiUrl, channel.evolutionApiKey, to, bubble);
+      } else if (isInstagram) {
+        await sendInstagramTextMessage(channel.instagramAccountId, channel.accessToken, to, bubble);
+      } else {
+        await sendWhatsAppTextMessage(channel.phoneNumberId, channel.accessToken, to, bubble);
+      }
+      deliveryUncertain = false;
       sentBubbles += 1;
-      await onBubbleSent(quickReplyOptions.bodyText);
-      continue;
+      await onBubbleSent(bubble);
     }
-    if (isEvolution) {
-      await sendEvolutionTextMessage(channel.evolutionInstanceName, channel.evolutionApiUrl, channel.evolutionApiKey, to, bubble);
-    } else if (isInstagram) {
-      await sendInstagramTextMessage(channel.instagramAccountId, channel.accessToken, to, bubble);
-    } else {
-      await sendWhatsAppTextMessage(channel.phoneNumberId, channel.accessToken, to, bubble);
+  } catch (error) {
+    if (error instanceof AutoReplyInterruptedError) {
+      error.sentBubbles = sentBubbles;
+      throw error;
     }
-    sentBubbles += 1;
-    await onBubbleSent(bubble);
+    throw new AutomaticDeliveryError(error, sentBubbles, deliveryUncertain);
   }
 }

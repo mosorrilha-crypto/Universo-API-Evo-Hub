@@ -1,3 +1,4 @@
+import { mayHaveDelivered } from '../services/sendBubbles';
 import { AutoReplyInterruptedError, createAutoReplyInterruptionGuard } from '../services/autoReplyInterruption';
 import { isOperatorActivelyEngaged } from '../services/operatorEngagement';
 import crypto from 'crypto';
@@ -24,7 +25,7 @@ import { getTenantSegment, getTenantBusinessHours, getTenantCustomerNotification
 import { runExclusive } from '../services/perPhoneQueue';
 import { bufferIncomingText, startBufferRecoverySweeper, takePendingBufferTexts } from '../services/messageBuffer';
 import { markGenerating, unmarkGenerating } from '../services/generatingLock';
-import { logEscalation, isPaymentRelated, looksLikeHarassment, getPendingOperatorGuidance, markOperatorGuidanceConsumed, reviewerEscalationSourceKey, bookingConfirmationEscalationSourceKey } from '../services/escalationStore';
+import { logEscalation, isPaymentRelated, looksLikeHarassment, getPendingOperatorGuidance, markOperatorGuidanceConsumed, reviewerEscalationSourceKey, generationFailureEscalationSourceKey, bookingConfirmationEscalationSourceKey } from '../services/escalationStore';
 import { downloadMetaMedia, downloadEvolutionMedia, withMediaDownloadRetry } from '../services/mediaDownload';
 import { saveMediaImage } from '../services/mediaImageStore';
 import { consumePendingEcho } from '../services/outboundEchoTracker';
@@ -102,7 +103,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
     // estiver gerando resposta, esta espera a vez — sem isso, uma chamada
     // lenta ao Gemini pode terminar DEPOIS de uma mais rápida disparada por
     // uma mensagem seguinte, respondendo fora de ordem (bug real observado).
-    runExclusive(phone, async () => {
+    runExclusive(tenantId, phone, async () => {
       if (await isAgentPaused(tenantId)) return;
       // Exclui as mensagens que acabaram de ser agrupadas pelo buffer (já
       // registradas individualmente antes do flush) — o resto é histórico real.
@@ -285,6 +286,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
           const pendingExtra = takePendingBufferTexts(tenantId, phone);
           if (pendingExtra?.texts.length) {
             console.warn(`🔁 [Resposta Automática] tenant=${tenantId} absorveu mensagem nova de ${phone} chegada durante a geração — regenerando com o texto completo.`);
+            if (messageId) await updateAgentTurnTraceOutcome({ tenantId, messageId, finalSendStatus: 'superseded' }).catch(() => {});
             text = [text, ...pendingExtra.texts].join('\n');
             messageId = pendingExtra.lastMessageId;
             historyExclude += pendingExtra.texts.length;
@@ -302,7 +304,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
           // agregar nada que o operador não vá dizer melhor ao assumir a
           // conversa. Escala silenciosamente: o operador vê no painel e
           // conduz a próxima resposta do zero, sem a IA ter dito nada antes.
-          await logEscalation(tenantId, phone, contactName, 'IA não conseguiu gerar resposta automática (falhou mesmo com retry)', text);
+          await logEscalation(tenantId, phone, contactName, 'IA não conseguiu gerar resposta automática (falhou mesmo com retry)', text, 'general', { sourceKey: generationFailureEscalationSourceKey(phone) });
           emitAiReplyStatus(tenantId, phone, 'escalated');
           emitAiReplyStatus(tenantId, phone, 'awaiting_human');
           return;
@@ -474,7 +476,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
             mediaMayHaveBeenSent = true; // conservador: uma falha de gravação pode ocorrer após entrega real
             const mediaExecution = await executeApprovedMediaAction(tenantId, phone, mediaConfig, result.deferredMediaAction, beforeAutomaticSend);
             if (!mediaExecution.sent) {
-              console.warn(`⚠️ [Mídia pós-revisão] tenant=${tenantId} falha ao enviar ${result.deferredMediaAction.kind} de "${result.deferredMediaAction.mediaName}" pra ${phone}: ${mediaExecution.error || 'motivo desconhecido'}`);
+              throw new Error(mediaExecution.error || 'Falha ao enviar mídia aprovada');
             }
           }
           // TASK-0444: ids gerados aqui (em vez de deixar recordOutgoingMessage
@@ -501,7 +503,9 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
           }
           let compensation = 'Não foi possível iniciar a compensação automática.';
           try {
-            compensation = await compensateApprovedCalendarExecution(tenantId, phone, calendarExecution);
+            compensation = mayHaveDelivered(sendError) || mediaMayHaveBeenSent
+              ? 'Entrega parcial ou incerta: agenda preservada para revisão humana.'
+              : await compensateApprovedCalendarExecution(tenantId, phone, calendarExecution);
           } catch (compensationError: any) {
             compensation = `A compensação automática falhou: ${compensationError instanceof Error ? compensationError.message : String(compensationError)}`;
           }

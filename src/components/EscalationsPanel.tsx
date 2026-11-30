@@ -94,6 +94,7 @@ export const EscalationsPanel: React.FC<EscalationsPanelProps> = ({
   onPermanentDelete,
 }) => {
   const [filter, setFilter] = useState<'pending' | 'resolved' | 'archived'>('pending');
+  const [ageFilter, setAgeFilter] = useState<'all' | 'recent' | 'old'>('all');
   const [replyDraftById, setReplyDraftById] = useState<Record<string, string>>({});
   const [openReplyId, setOpenReplyId] = useState<string | null>(null);
   const [openSuggestionId, setOpenSuggestionId] = useState<string | null>(null);
@@ -110,10 +111,14 @@ export const EscalationsPanel: React.FC<EscalationsPanelProps> = ({
       pending: pendingItems,
       resolved: resolvedItems,
       archived: archivedItems,
-      visible: filter === 'pending' ? pendingItems : filter === 'resolved' ? resolvedItems : archivedItems,
+      visible: (filter === 'pending' ? pendingItems : filter === 'resolved' ? resolvedItems : archivedItems).filter(e => {
+        if (ageFilter === 'all') return true;
+        const old = Date.parse(e.createdAt) < Date.now() - 7 * 86400000;
+        return ageFilter === 'old' ? old : !old;
+      }),
       overdue: pendingItems.filter((e) => e.dueAt && new Date(e.dueAt).getTime() < Date.now()).length,
     };
-  }, [escalations, filter]);
+  }, [escalations, filter, ageFilter]);
 
   return (
     <div className="space-y-3">
@@ -138,7 +143,7 @@ export const EscalationsPanel: React.FC<EscalationsPanelProps> = ({
             <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
               <span className="rounded-full border border-slate-700 bg-slate-950 px-2 py-0.5 font-semibold text-slate-300">{pending.length} pendente{pending.length === 1 ? '' : 's'}</span>
               {overdue > 0 && <span className="rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 font-semibold text-rose-200">{overdue} com SLA vencido</span>}
-              <span className="rounded-full border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-400">Exibindo {visible.length} de {filter === 'pending' ? pending.length : resolved.length}</span>
+              <span className="rounded-full border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-400">Exibindo {visible.length} de {filter === 'pending' ? pending.length : filter === 'resolved' ? resolved.length : archived.length}</span>
             </div>
           </div>
           <div className="flex rounded-lg border border-slate-700 bg-slate-950 p-0.5">
@@ -147,6 +152,11 @@ export const EscalationsPanel: React.FC<EscalationsPanelProps> = ({
             <button onClick={() => setFilter('archived')} className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors ${filter === 'archived' ? 'bg-slate-600 text-white' : 'text-slate-400 hover:text-white'}`}>Arquivados ({archived.length})</button>
           </div>
         </div>
+        <label className="mt-2 flex items-center gap-2 text-xs text-slate-300">Idade da pendência
+          <select aria-label="Idade da pendência" value={ageFilter} onChange={event => setAgeFilter(event.target.value as typeof ageFilter)} className="rounded border border-slate-700 bg-slate-950 px-2 py-1">
+            <option value="all">Todas</option><option value="recent">Últimos 7 dias</option><option value="old">Mais de 7 dias</option>
+          </select>
+        </label>
       </header>
 
       {visible.length === 0 ? (

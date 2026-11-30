@@ -181,3 +181,15 @@ describe('evolutionConnectionAlertJob', () => {
   });
 
 });
+
+
+describe('Instância ausente no provedor', () => {
+  it('distingue cadastro inexistente de indisponibilidade e não consulta webhook inexistente', async () => {
+    await seedTenant(); await seedCredential();
+    fetchMock.mockResolvedValue({ ok: false, status: 404, json: async () => ({ response: { message: ['The "monique-abc123" instance does not exist'] } }) });
+    await checkEvolutionConnectionsAndAlert({ publicBaseUrl: 'https://universo.example' });
+    const { data } = await getDb().from('tenant_evolution_credentials').select('last_connection_state').eq('tenant_id', TENANT_A).maybeSingle();
+    expect(data?.last_connection_state).toBe('instance_missing');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

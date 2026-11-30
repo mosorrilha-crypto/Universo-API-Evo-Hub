@@ -1,3 +1,5 @@
+import { updateAgentTurnTraceOutcome } from './agentTurnTraceStore';
+import { mayHaveDelivered } from './sendBubbles';
 import { AutoReplyInterruptedError, createAutoReplyInterruptionGuard } from './autoReplyInterruption';
 import { isOperatorActivelyEngaged } from './operatorEngagement';
 import type { GoogleGenAI } from '@google/genai';
@@ -8,12 +10,12 @@ import { emitAiReplyStatus } from './conversationEvents';
 import { saveMediaImage } from './mediaImageStore';
 import { sendBubbles, type OutboundChannel } from './sendBubbles';
 import { isGeoRestrictedError } from './metaSend';
-import { compensateApprovedCalendarExecution, executeApprovedCalendarActions, generateAutoReplyForText } from './autoReply';
+import { compensateApprovedCalendarExecution, executeApprovedCalendarActions, executeApprovedMediaAction, generateAutoReplyForText } from './autoReply';
 import { isAgentPaused, isLeadsOnlyMode } from './agentStatus';
 import { runExclusive } from './perPhoneQueue';
 import { getRuntimeKnowledgeBase, formatKnowledgeBaseForPrompt } from './knowledgeBaseStore';
 import { getTenantSegment } from './tenantProfileStore';
-import { logEscalation, isPaymentRelated, looksLikeHarassment, bookingConfirmationEscalationSourceKey } from './escalationStore';
+import { logEscalation, isPaymentRelated, looksLikeHarassment, generationFailureEscalationSourceKey, bookingConfirmationEscalationSourceKey } from './escalationStore';
 import { redactMessageForLog } from './logRedaction';
 import { reviewAutoReplyBeforeSend } from './replySafetyGate';
 import { isPlausiblePersonalName } from './contactNameGuard';
@@ -225,7 +227,11 @@ async function generateAndSendAudioReply(
   const channel: OutboundChannel = isEvolution
     ? { provider: 'evolution', evolutionInstanceName: resolvedTenant.evolutionInstanceName, evolutionApiUrl: resolvedTenant.evolutionApiUrl, evolutionApiKey: resolvedTenant.evolutionApiKey }
     : { provider: 'meta', phoneNumberId, accessToken: token };
-  await runExclusive(phone, async () => {
+  const mediaConfig = isEvolution
+    ? { provider: 'evolution' as const, evolutionInstanceName: resolvedTenant.evolutionInstanceName, evolutionApiUrl: resolvedTenant.evolutionApiUrl, evolutionApiKey: resolvedTenant.evolutionApiKey }
+    : { phoneNumberId, accessToken: token };
+  const mediaStorageConfig = { ...mediaConfig, supabaseUrl: deps.supabaseUrl, supabaseKey: deps.supabaseKey };
+  await runExclusive(tenantId, phone, async () => {
     if (await isAgentPaused(tenantId)) return;
     const conversation = await getConversation(tenantId, phone);
     // Mesmo bloqueio por lead individual do caminho de texto (ver
@@ -264,6 +270,11 @@ async function generateAndSendAudioReply(
     let combinedText = combinedTextArg;
     let lastMessageId = lastMessageIdArg;
     let messageCount = messageCountArg;
+    const sentMessageIds: string[] = [];
+    const trace = async (finalSendStatus: 'sent' | 'interrupted' | 'send_failed' | 'not_sent_blocked' | 'not_sent_calendar_error' | 'superseded') => {
+      try { await updateAgentTurnTraceOutcome({ tenantId, messageId: lastMessageId, finalSendStatus, outputMessageIds: sentMessageIds }); }
+      catch (err) { console.warn('[Trace áudio] Falha ao registrar resultado:', err instanceof Error ? err.message : String(err)); }
+    };
     try {
       let result = await generateAutoReplyForText(
         tenantId,
@@ -275,8 +286,8 @@ async function generateAndSendAudioReply(
         phone,
         undefined,
         segment,
-        isEvolution ? undefined : { phoneNumberId, accessToken: token },
-        undefined,
+        mediaStorageConfig,
+        lastMessageId,
         undefined,
         undefined,
         deps.groqApiKey,
@@ -297,6 +308,7 @@ async function generateAndSendAudioReply(
         const pendingExtra = takePendingAudioBufferTexts(tenantId, phone);
         if (pendingExtra?.texts.length) {
           console.warn(`🔁 [Resposta Automática] tenant=${tenantId} absorveu áudio novo de ${phone} chegado durante a geração — regenerando com o texto completo.`);
+          await trace('superseded');
           combinedText = [combinedText, ...pendingExtra.texts].join('\n');
           lastMessageId = pendingExtra.lastMessageId;
           messageCount += pendingExtra.texts.length;
@@ -310,8 +322,8 @@ async function generateAndSendAudioReply(
             phone,
             undefined,
             segment,
-            isEvolution ? undefined : { phoneNumberId, accessToken: token },
-            undefined,
+            mediaStorageConfig,
+            lastMessageId,
             undefined,
             undefined,
             deps.groqApiKey,
@@ -324,7 +336,7 @@ async function generateAndSendAudioReply(
       }
       await beforeAutomaticSend();
       if (!result) {
-        await logEscalation(tenantId, phone, bufferedContactName, 'IA não conseguiu gerar resposta automática pro áudio', combinedText);
+        await logEscalation(tenantId, phone, bufferedContactName, 'IA não conseguiu gerar resposta automática pro áudio', combinedText, 'general', { sourceKey: generationFailureEscalationSourceKey(phone) });
         emitAiReplyStatus(tenantId, phone, 'failed');
         return;
       }
@@ -360,6 +372,7 @@ async function generateAndSendAudioReply(
         contactName: isPlausiblePersonalName(bufferedContactName) ? bufferedContactName : undefined,
       }, { ai: deps.getAi(), groqApiKey: deps.groqApiKey });
       if (!safety.approved) {
+        await trace('not_sent_blocked');
         const blockedDraft = result.bubbles.join(' / ').slice(0, 900);
         await logEscalation(
           tenantId,
@@ -387,6 +400,7 @@ async function generateAndSendAudioReply(
         lastMessageId,
       );
       if (calendarExecution.hadError) {
+        await trace('not_sent_calendar_error');
         const reason = calendarExecution.summaries.join(' ');
         await logEscalation(tenantId, phone, bufferedContactName, `Ação de agenda aprovada pelo revisor, mas não foi concluída antes do envio: ${reason}`, combinedText, 'general', { sourceKey: bookingConfirmationEscalationSourceKey(phone) });
         emitAiReplyStatus(tenantId, phone, 'failed');
@@ -397,36 +411,51 @@ async function generateAndSendAudioReply(
       } else if (result.agent === 'agendamento' && result.needsHumanConfirmation) {
         await logEscalation(tenantId, phone, bufferedContactName, 'Cliente tentando fechar agendamento — confirmar disponibilidade real (ainda sem Google Calendar conectado)', combinedText, 'general', { sourceKey: bookingConfirmationEscalationSourceKey(phone) });
       }
+      let mediaMayHaveBeenSent = false;
       try {
+        await beforeAutomaticSend();
+        if (result.deferredMediaAction) {
+          mediaMayHaveBeenSent = true;
+          const media = await executeApprovedMediaAction(tenantId, phone, mediaStorageConfig, result.deferredMediaAction, beforeAutomaticSend);
+          if (!media.sent) throw new Error(media.error || 'Falha ao enviar mídia aprovada');
+        }
         await sendBubbles(channel, phone, bubblesToSend, async (bubbleText) => {
-          await recordOutgoingMessage(tenantId, phone, { type: 'text', text: bubbleText, timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }, 'ai');
+          const outgoingId = `wa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          await recordOutgoingMessage(tenantId, phone, { type: 'text', text: bubbleText, timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }, 'ai', undefined, undefined, outgoingId);
+          sentMessageIds.push(outgoingId);
           console.log(`🤖 [Resposta Automática] tenant=${tenantId} Enviado pra ${phone}: ${redactMessageForLog(bubbleText)} (agente: ${result.agent})`);
         }, lastMessageId, result.phase, result.routerElapsedMs, result.quickReplyOptions, beforeAutomaticSend);
       } catch (sendError: any) {
         if (sendError instanceof AutoReplyInterruptedError) {
           if (calendarExecution.action) {
-            const detail = sendError.sentBubbles
+            const detail = sendError.sentBubbles || mediaMayHaveBeenSent
               ? 'Entrega parcial: ações de agenda preservadas para revisão do operador.'
               : await compensateApprovedCalendarExecution(tenantId, phone, calendarExecution);
             await logEscalation(tenantId, phone, bufferedContactName, `Resposta de áudio interrompida após ação de agenda. ${detail}`, combinedText);
           }
+          await trace('interrupted');
           emitAiReplyStatus(tenantId, phone, 'skipped_operator_active');
           return;
         }
         let compensation = 'Não foi possível iniciar a compensação automática.';
         try {
-          compensation = await compensateApprovedCalendarExecution(tenantId, phone, calendarExecution);
+          compensation = mayHaveDelivered(sendError) || mediaMayHaveBeenSent
+              ? 'Entrega parcial ou incerta: agenda preservada para revisão humana.'
+              : await compensateApprovedCalendarExecution(tenantId, phone, calendarExecution);
         } catch (compensationError: any) {
           compensation = `A compensação automática falhou: ${compensationError instanceof Error ? compensationError.message : String(compensationError)}`;
         }
         await logEscalation(tenantId, phone, bufferedContactName, `Falha ao enviar resposta após ação de agenda aprovada: ${sendError instanceof Error ? sendError.message : String(sendError)}. ${compensation}`, combinedText);
         console.warn(`⚠️ [Agenda pós-envio] tenant=${tenantId} ${compensation}`);
+        await trace('send_failed');
         emitAiReplyStatus(tenantId, phone, 'failed');
         return;
       }
+      await trace('sent');
       emitAiReplyStatus(tenantId, phone, 'sent');
     } catch (err: any) {
       if (err instanceof AutoReplyInterruptedError) {
+        await trace('interrupted');
         emitAiReplyStatus(tenantId, phone, 'skipped_operator_active');
         return;
       }

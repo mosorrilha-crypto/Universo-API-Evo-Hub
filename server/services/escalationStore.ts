@@ -158,6 +158,11 @@ function defaultSourceKey(phone: string, kind: EscalationKind, reason: string, l
   return `${kind}:${phone}:${sha256(`${normalizeForKey(reason)}|${normalizeForKey(lastMessage)}`)}`;
 }
 
+/** Uma indisponibilidade da IA gera um caso por contato, sem criar cartão por mensagem. */
+export function generationFailureEscalationSourceKey(phone: string): string {
+  return `generation-failed:${phone}`;
+}
+
 /** Fonte estável para recorrências do revisor no mesmo contato. */
 export function reviewerEscalationSourceKey(phone: string): string {
   return `revisor-pre-envio:${phone}`;
