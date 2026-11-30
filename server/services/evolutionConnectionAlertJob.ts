@@ -54,6 +54,7 @@ async function fetchConnectionState(apiUrl: string, apiKey: string, instanceName
     signal: AbortSignal.timeout(CONNECTION_STATE_TIMEOUT_MS),
   });
   const data = await res.json().catch(() => ({}) as any);
+  if (res.status === 404 && /instance does not exist/i.test(JSON.stringify(data))) return 'instance_missing';
   if (!res.ok) throw new Error(`HTTP ${res.status} — ${JSON.stringify(data).slice(0, 300)}`);
   // Formato varia por versão do servidor Evolution, mesma cautela do endpoint .../evolution-instance/status em admin.ts.
   return data?.instance?.state || data?.state || 'unknown';
@@ -98,7 +99,7 @@ async function checkOneTenant(row: EvolutionCredentialRow, deps: EvolutionConnec
     console.warn(`⚠️  [Alerta Evolution] tenant=${row.tenant_id} falha ao consultar sessão da instância "${row.instance_name}":`, (err as Error).message);
     connectionState = 'api_unavailable';
   }
-  try {
+  if (connectionState !== 'instance_missing') try {
     webhookConfiguration = await fetchWebhookConfiguration(row.api_url, apiKey, row.instance_name);
   } catch (err) {
     console.warn(`⚠️  [Alerta Evolution] tenant=${row.tenant_id} falha ao consultar webhook da instância "${row.instance_name}":`, (err as Error).message);
@@ -156,8 +157,10 @@ async function checkOneTenant(row: EvolutionCredentialRow, deps: EvolutionConnec
   // Canal 1: push pro PWA do atendente — mesmo padrão dos outros alertas, nunca lança (sendPushToTenant engole erro de assinatura individual).
   const webhookProblem = state === 'webhook_misconfigured' || state === 'webhook_api_unavailable';
   await sendPushToTenant(row.tenant_id, {
-    title: webhookProblem ? '⚠️ Webhook Evolution com problema' : state === 'api_unavailable' ? '🔌 Evolution API indisponível' : '🔌 WhatsApp desconectado',
-    body: state === 'api_unavailable'
+    title: state === 'instance_missing' ? '🔌 Instância Evolution não encontrada' : webhookProblem ? '⚠️ Webhook Evolution com problema' : state === 'api_unavailable' ? '🔌 Evolution API indisponível' : '🔌 WhatsApp desconectado',
+    body: state === 'instance_missing'
+      ? `${tenantName} — a instância cadastrada não existe no provedor. Revise o vínculo em Configurações; uma nova sessão pode exigir o celular.`
+      : state === 'api_unavailable'
       ? `${tenantName} — a Evolution API está inacessível há ${disconnectedMinutes}min; não foi possível confirmar a sessão nem o recebimento de mensagens.`
       : state === 'webhook_api_unavailable'
       ? `${tenantName} — a sessão está aberta, mas a configuração do webhook não pôde ser consultada há ${disconnectedMinutes}min.`

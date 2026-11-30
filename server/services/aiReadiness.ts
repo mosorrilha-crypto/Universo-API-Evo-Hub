@@ -39,7 +39,7 @@ export async function getAiReadiness(tenantId: string, phone: string, deps: {
     if (isOperatorActivelyEngaged(conversation)) return result('blocked', 'operator_active');
     if (isGenerating(tenantId, phone)) return result('busy', 'generating');
     if (deps.lastDecisionAt && Date.parse(deps.lastDecisionAt) >= now - 15 * 60000
-      && ['send_failed', 'not_sent_blocked', 'not_sent_calendar_error'].includes(deps.lastSendStatus || '')) {
+      && ['send_failed', 'generation_failed', 'not_sent_blocked', 'not_sent_calendar_error'].includes(deps.lastSendStatus || '')) {
       return result('unknown', 'last_reply_failed');
     }
     if (!deps.aiConfigured) return result('blocked', 'ai_unavailable');

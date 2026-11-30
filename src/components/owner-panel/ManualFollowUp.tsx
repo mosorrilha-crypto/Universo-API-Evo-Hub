@@ -3,7 +3,7 @@ import { apiFetch, getTenantOverride } from '../../lib/apiClient';
 import { formatCrmTaskDate } from '../../lib/crmPresentation';
 
 type Task = { id: string; title: string; dueDate: string; completed: boolean; assignedOperator: string };
-type Lead = { phone: string; assignedOperator?: string; tasks: Task[] };
+type Lead = { crmVersion?: string | null; updatedAt?: string; phone: string; assignedOperator?: string; tasks: Task[] };
 
 /** Organização manual, persistida no CRM existente; nenhuma chamada de IA. */
 export const ManualFollowUp: React.FC<{ phone: string }> = ({ phone }) => {
@@ -39,7 +39,7 @@ export const ManualFollowUp: React.FC<{ phone: string }> = ({ phone }) => {
       // Releitura preserva tarefas criadas no CRM depois da abertura da ficha.
       const current = await readLead();
       if (getTenantOverride() !== tenantOverride.current) throw new Error('A empresa mudou. Abra a ficha novamente.');
-      const patch: Record<string, unknown> = { assignedOperator: responsible.trim() || null };
+      const patch: Record<string, unknown> = { expectedUpdatedAt: current.crmVersion ?? null, assignedOperator: responsible.trim() || null };
       if (title.trim()) {
         patch.tasks = [...(current.tasks || []), {
           id: crypto.randomUUID(), title: title.trim(), dueDate: date,

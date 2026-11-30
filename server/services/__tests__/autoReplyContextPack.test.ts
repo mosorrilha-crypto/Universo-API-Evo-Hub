@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GoogleGenAI } from '@google/genai';
 import { invalidateAllSystemInstructionCaches } from '../geminiSystemInstructionCache';
 
@@ -104,5 +104,25 @@ describe('generateAutoReplyForText — Context Pack', () => {
     expect(calls[1].contents[0].text).not.toContain('MARCADOR-CONTEXT-PACK');
     expect(upsertContactAgentMemory).not.toHaveBeenCalled();
     expect(recordAgentTurnTrace).not.toHaveBeenCalled();
+  });
+});
+
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('Trace do provedor e de falhas', () => {
+  it('registra Groq quando ele gerou a resposta do especialista', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ agent: 'faq', confidence: 0.9, phase: 'informacao', bubbles: ['Claro, te explico.'], needsHumanConfirmation: false }) } }] }), { status: 200 })));
+    const { ai } = makeFakeAi();
+    const result = await generateAutoReplyForText('tenant-a', ai, 'Quiero saber el precio.', undefined, undefined, undefined, '595981111111', undefined, undefined, undefined, 'input-groq', undefined, undefined, 'test-groq-472');
+    expect(result).not.toBeNull();
+    expect(recordAgentTurnTrace).toHaveBeenCalledWith(expect.objectContaining({ provider: 'groq', model: 'openai/gpt-oss-120b', messageId: 'input-groq' }));
+  });
+  it('registra falha de geração sem inventar provedor ou entrega', async () => {
+    buildAgentContextPack.mockImplementationOnce(() => { throw new Error('context build failed'); });
+    const { ai } = makeFakeAi();
+    const result = await generateAutoReplyForText('tenant-a', ai, 'Quiero saber el precio.', undefined, undefined, undefined, '595981111111', undefined, undefined, undefined, 'input-failed');
+    expect(result).toBeNull();
+    expect(recordAgentTurnTrace).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'input-failed', outcome: 'generation_failed', finalSendStatus: 'generation_failed' }));
   });
 });

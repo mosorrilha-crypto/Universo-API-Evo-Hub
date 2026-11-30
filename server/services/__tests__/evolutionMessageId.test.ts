@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evolutionMessageId, evolutionProviderMessageId } from '../evolutionMessageId';
+import { evolutionMessageId, evolutionProviderMessageId, evolutionMediaReference } from '../evolutionMessageId';
 
 describe('identidade interna Evolution', () => {
   it('separa componentes ambíguos e recupera o ID original', () => {
@@ -10,4 +10,10 @@ describe('identidade interna Evolution', () => {
   it('mantém citações do histórico legado', () => {
     expect(evolutionProviderMessageId('lucas', 'A57E8CF')).toBe('A57E8CF');
   });
+});
+
+
+it('recupera referência de mídia com instância explícita e sem fabricar telefone', () => {
+  expect(evolutionMediaReference(evolutionMessageId('inst:a', 'id/123'))).toEqual({ instanceName: 'inst:a', messageKey: { id: 'id/123' } });
+  for (const id of ['legacy-id', 'evo::id', 'evo:inst:', 'evo:inst:%ZZ', 'evo:a:b:c']) expect(evolutionMediaReference(id)).toBeNull();
 });

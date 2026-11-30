@@ -217,6 +217,11 @@
   <header class="hero">
     <div class="eyebrow">Universo · dossiê de arquitetura viva</div>
     <h1>O que o Universo já faz — e onde ainda tem buraco</h1>
+    <aside style="padding:12px;border:1px solid currentColor;margin:12px 0" aria-label="Correções em revisão">
+      <strong>TASK-0472 — correções preparadas para revisão (30/11/2026)</strong>
+      <p>Entrega parcial ou incerta preserva a agenda para revisão humana. Texto e áudio usam fila por empresa e telefone; áudio executa mídia aprovada e registra o desfecho. O CRM recusa gravações com versão obsoleta. Escalonamentos têm filtro de idade e falhas recorrentes de geração usam um caso por contato.</p>
+      <p>Publicação deste mapa e restauração da instância Clic Piscinas continuam pendentes. Este aviso não confirma deploy.</p>
+    </aside>
     <p class="lede">Este é o mapa "explodido" do ecossistema: cinco fluxos reais (mensagem, agenda/financeiro, CRM/qualidade, marketing/catálogo, administração/alertas) mostrando <strong>o que já está rodando em produção</strong> — e onde ainda falta algo, marcado como um nó tracejado <em>dentro do próprio fluxo</em>, não numa lista à parte. Baseado no estado real do código, auditado em <code>docs/GUIA-DO-PROJETO.md</code> — não em suposição.</p>
     <div class="badge-row">
       <span class="badge">fonte: docs/GUIA-DO-PROJETO.md</span>
@@ -459,7 +464,7 @@ flowchart TB
       <summary>server/services — mensageria &amp; agente <span class="count">core</span></summary>
       <div class="filemap-rows">
         <div class="filerow"><div class="fname">autoReply.ts</div><div class="fdesc">O cérebro: classifica a mensagem, monta o prompt em camadas e gera a resposta do agente.</div></div>
-        <div class="filerow"><div class="fname">messageBuffer.ts</div><div class="fdesc">Agrupa mensagens em rajada (6s) antes de responder, com recovery persistido se o servidor reiniciar no meio.</div></div>
+        <div class="filerow"><div class="fname">messageBuffer.ts</div><div class="fdesc">Agrupa mensagens em rajada (10s) antes de responder, com recovery persistido se o servidor reiniciar no meio.</div></div>
         <div class="filerow"><div class="fname">replySafetyGate.ts</div><div class="fdesc">Revisor pré-envio: confere horário citado contra o que o Calendar confirmou; bloqueia se não bater.</div></div>
         <div class="filerow"><div class="fname">tenantResolver.ts</div><div class="fdesc">Descobre de qual tenant é uma mensagem recebida, pelo <code>phone_number_id</code>.</div></div>
         <div class="filerow"><div class="fname">webhookParsers.ts</div><div class="fdesc">Interpreta o payload cru do WhatsApp (Meta/Evolution) — inclui a normalização do 9º dígito do celular BR.</div></div>

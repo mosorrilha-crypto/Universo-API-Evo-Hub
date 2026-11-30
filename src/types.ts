@@ -531,6 +531,7 @@ export interface LeadInfo {
   fullAnalysis?: FullConversationAnalysis;
   attribution?: LeadAttribution;
   // CRM Operator specific fields
+  crmVersion?: string | null;
   crmStage?: CRMStage;
   dealValue?: number;
   assignedOperator?: string;

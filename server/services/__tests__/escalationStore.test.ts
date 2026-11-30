@@ -18,6 +18,7 @@ import {
   resolveEscalation,
   submitOperatorReply,
   reviewerEscalationSourceKey,
+  generationFailureEscalationSourceKey,
   bookingConfirmationEscalationSourceKey,
 } from '../escalationStore';
 
@@ -144,4 +145,14 @@ describe('getPendingOperatorGuidance / markOperatorGuidanceConsumed', () => {
 
     expect(await getPendingOperatorGuidance(TENANT_A, PHONE)).toBeUndefined();
   });
+});
+
+
+it('consolida falhas de geração repetidas por contato', async () => {
+  const options = { sourceKey: generationFailureEscalationSourceKey(PHONE) };
+  const first = await logEscalation(TENANT_A, PHONE, 'Cliente', 'IA não gerou texto', 'Mensagem um', 'general', options);
+  const second = await logEscalation(TENANT_A, PHONE, 'Cliente', 'IA não gerou áudio', 'Mensagem dois', 'general', options);
+  expect(second.id).toBe(first.id);
+  expect(second.occurrenceCount).toBe(2);
+  expect((await listEscalations(TENANT_A)).filter(item => item.sourceKey === options.sourceKey)).toHaveLength(1);
 });

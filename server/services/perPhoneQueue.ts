@@ -1,14 +1,14 @@
-/**
- * Serializa operações assíncronas por número de telefone — garante que a
- * resposta automática de uma mensagem termine (ou desista) antes de começar
- * a processar a próxima do MESMO número, evitando respostas fora de ordem
- * quando o Gemini demora mais numa chamada do que na seguinte.
- */
+/** Serializa somente o atendimento da mesma empresa e telefone. */
 const queues = new Map<string, Promise<unknown>>();
 
-export function runExclusive<T>(phone: string, fn: () => Promise<T>): Promise<T> {
-  const previous = queues.get(phone) || Promise.resolve();
+export function runExclusive<T>(tenantId: string, phone: string, fn: () => Promise<T>): Promise<T> {
+  const key = JSON.stringify([tenantId, phone]);
+  const previous = queues.get(key) || Promise.resolve();
   const next = previous.then(fn, fn);
-  queues.set(phone, next.catch(() => {}));
+  const tail = next.then(() => {}, () => {});
+  queues.set(key, tail);
+  void tail.then(() => {
+    if (queues.get(key) === tail) queues.delete(key);
+  });
   return next;
 }

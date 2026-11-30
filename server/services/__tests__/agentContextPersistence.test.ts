@@ -269,3 +269,11 @@ describe('memória de contexto e traces do agente', () => {
     });
   });
 });
+
+
+it('persiste falha de geração com resultado final e sem provedor inventado', async () => {
+  await recordAgentTurnTrace({ tenantId: TENANT_A, phone: PHONE, messageId: 'failed-input', routerDecision: 'generation_failed', contextPackVersion: 'generation-failed-v1', needsHumanConfirmation: true, outcome: 'generation_failed', finalSendStatus: 'generation_failed' });
+  const [trace] = await listAgentTurnTraces(TENANT_A, PHONE);
+  expect(trace.final_send_status).toBe('generation_failed');
+  expect(trace.provider).toBeNull();
+});

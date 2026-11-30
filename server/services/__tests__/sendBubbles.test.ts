@@ -152,3 +152,33 @@ describe('Intervenção durante envio fracionado', () => {
     expect(sendWhatsAppInteractiveButtons).not.toHaveBeenCalled();
   });
 });
+
+
+describe('Falhas depois de entrega parcial', () => {
+  it('preserva contagem se o banco falhar antes da segunda bolha', async () => {
+    let checks = 0;
+    const result = sendBubbles({ provider: 'evolution' }, '123', ['Primeira', 'Segunda'], async () => {}, undefined, 'informacao', 0, undefined, async () => { if (++checks === 3) throw new Error('database unavailable'); });
+    const assertion = expect(result).rejects.toMatchObject({ sentBubbles: 1, deliveryUncertain: false });
+    await vi.runAllTimersAsync(); await assertion;
+    expect(sendEvolutionTextMessage).toHaveBeenCalledTimes(1);
+  });
+  it('considera incerto um envio cujo provedor respondeu com erro de transporte', async () => {
+    sendEvolutionTextMessage.mockRejectedValueOnce(new Error('socket timeout'));
+    const result = sendBubbles({ provider: 'evolution' }, '123', ['Primeira'], async () => {});
+    const assertion = expect(result).rejects.toMatchObject({ sentBubbles: 0, deliveryUncertain: true });
+    await vi.runAllTimersAsync(); await assertion;
+  });
+  it('não perde a entrega quando a gravação da mensagem falha', async () => {
+    const result = sendBubbles({ provider: 'evolution' }, '123', ['Primeira'], async () => { throw new Error('write failed'); });
+    const assertion = expect(result).rejects.toMatchObject({ sentBubbles: 1, deliveryUncertain: false });
+    await vi.runAllTimersAsync(); await assertion;
+  });
+});
+
+
+it('preserva código Meta para os handlers de restrição geográfica', async () => {
+  sendWhatsAppTextMessage.mockRejectedValueOnce(Object.assign(new Error('geo restricted'), { metaErrorCode: 130497 }));
+  const result = sendBubbles({ phoneNumberId: 'pn', accessToken: 'tok' }, '123', ['Oi'], async () => {});
+  const assertion = expect(result).rejects.toMatchObject({ metaErrorCode: 130497 });
+  await vi.runAllTimersAsync(); await assertion;
+});

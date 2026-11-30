@@ -72,6 +72,35 @@ continua sendo a fonte de verdade em caso de conflito entre os dois.
 
 ## Arquitetura em uma tela
 
+### Correções da auditoria — TASK-0472 (preparadas para revisão)
+
+O envio fracionado propaga entrega parcial e incerta também em falhas comuns.
+Texto e áudio preservam ações de agenda nesses casos e escalam para revisão;
+só compensam automaticamente quando não há evidência nem incerteza de entrega.
+A fila é separada por `tenantId` e telefone e libera entradas concluídas.
+
+O consumidor de áudio resolve mídia Evolution/Meta, executa somente a ação
+aprovada e registra o ID disparador, IDs de saída e resultado final. Rascunhos
+substituídos por mensagens novas recebem `superseded`. Falhas de geração deixam
+trace `generation_failed`; provedor/modelo refletem quem gerou o especialista.
+Falhas de geração recorrentes usam um escalonamento por contato/tenant.
+
+O CRM usa `crmVersion` na leitura e `expectedUpdatedAt` no PATCH: versão
+obsoleta retorna 409; ausência retorna 428. O primeiro cadastro usa versão
+nula e conflito de unicidade, sem substituir cadastro criado em outra tela.
+Formulários só confirmam sucesso após persistência. Não exige migration.
+
+A fila de escalonamentos permite filtrar idade sem resolver/arquivar casos
+automaticamente. Instância comprovadamente ausente na Evolution é distinguida
+como `instance_missing`, mantendo o alerta e o histórico de desconexão.
+
+Pendências operacionais: Clic Piscinas requer revisar/restaurar o vínculo da
+instância; a imagem histórica com 401 depende da referência original e acesso
+à mídia; a nova tentativa agora recupera a referência pelo ID namespaced,
+sempre validando a instância e a empresa antes do download. O mapa no Render ainda acompanha branch antiga; atualizar documentação
+local não significa que essa configuração de hospedagem foi corrigida.
+
+
 ### Conciliação de mídia enviada no painel — TASK-0468
 
 O `POST /api/conversations/:phone/send-media` retorna o `messageId` exato do envio.
@@ -108,7 +137,7 @@ server/routes/webhooks.ts ──► tenantResolver.ts (resolve tenant por phone_
         │
         ▼
 server/services/autoReply.ts
-        ├─ messageBuffer.ts    (agrupa rajada de mensagens, 6s, com recovery persistido)
+        ├─ messageBuffer.ts    (agrupa rajada de mensagens, 10s, com recovery persistido)
         ├─ router Gemini/Groq  (classifica: triagem | faq | agendamento | reclamacao)
         └─ especialista Gemini (systemInstruction cacheado por tenant = Camada 1+3;
                                   contents dinâmico = Camada 4 + histórico + mensagem atual)

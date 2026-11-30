@@ -1,6 +1,6 @@
 import { Router, type RequestHandler } from 'express';
 import { listCrmConversationSummaries } from '../services/conversationStore';
-import { listCrmLeadStates, upsertCrmLeadState, deleteCrmLeadState, type CrmLeadState } from '../services/crmStore';
+import { listCrmLeadStates, upsertCrmLeadState, deleteCrmLeadState, CrmConflictError, type CrmLeadState } from '../services/crmStore';
 import type { AuthenticatedRequest } from '../middleware/auth';
 import { asyncHandler } from '../middleware/asyncHandler';
 import { resolveTenantId } from '../middleware/rbac';
@@ -37,7 +37,7 @@ export function createCrmRouter({ authenticateToken }: CrmRouterDeps): Router {
     ]);
 
     const crmByPhone = new Map(crmStates.map((s) => [s.phone, s]));
-    const leads: Array<CrmLeadState & { hasConversation: boolean; lastMessage?: string }> = [];
+    const leads: Array<CrmLeadState & { hasConversation: boolean; crmVersion?: string | null; lastMessage?: string }> = [];
 
     for (const conv of conversations) {
       const state = crmByPhone.get(conv.phone);
@@ -53,6 +53,7 @@ export function createCrmRouter({ authenticateToken }: CrmRouterDeps): Router {
         notes: state?.notes || [],
         tasks: state?.tasks || [],
         updatedAt: state?.updatedAt || conv.updatedAt,
+        crmVersion: state?.updatedAt || null,
         hasConversation: true,
         lastMessage: conv.lastMessage,
       });
@@ -62,7 +63,7 @@ export function createCrmRouter({ authenticateToken }: CrmRouterDeps): Router {
     // Sobrou aqui só quem foi cadastrado manualmente e ainda não tem
     // conversa real nenhuma associada.
     for (const state of crmByPhone.values()) {
-      leads.push({ ...state, hasConversation: false });
+      leads.push({ ...state, crmVersion: state.updatedAt, hasConversation: false });
     }
 
     res.json({ leads });
@@ -80,7 +81,18 @@ export function createCrmRouter({ authenticateToken }: CrmRouterDeps): Router {
     if (Array.isArray(tasks)) patch.tasks = tasks;
 
     const tenantId = tenantOf(req);
-    const state = await upsertCrmLeadState(tenantId, req.params.phone, patch, req.user?.id);
+    const expected = req.body?.expectedUpdatedAt;
+    if (expected !== null && (typeof expected !== 'string' || !Number.isFinite(Date.parse(expected)))) {
+      res.status(428).json({ error: 'Recarregue o CRM antes de salvar: versão do contato ausente.' });
+      return;
+    }
+    let state: CrmLeadState;
+    try {
+      state = await upsertCrmLeadState(tenantId, req.params.phone, patch, req.user?.id, expected);
+    } catch (err) {
+      if (err instanceof CrmConflictError) { res.status(409).json({ error: err.message }); return; }
+      throw err;
+    }
 
     try {
       await recordQualityAuditEvent({

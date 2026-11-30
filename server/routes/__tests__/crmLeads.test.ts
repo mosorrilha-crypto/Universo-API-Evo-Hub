@@ -103,7 +103,7 @@ describe('PATCH /api/crm/leads/:phone', () => {
     const res = await fetch(`${baseUrl}/api/crm/leads/595981111111`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ stage: 'contato', dealValue: 200000 }),
+      body: JSON.stringify({ expectedUpdatedAt: null, stage: 'contato', dealValue: 200000 }),
     });
     expect(res.status).toBe(200);
     const data = await res.json();
@@ -122,7 +122,7 @@ describe('PATCH /api/crm/leads/:phone — fechamento separado do Financeiro', ()
     const res = await fetch(`${baseUrl}/api/crm/leads/595981111111`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ stage: 'ganho', dealValue: 300000 }),
+      body: JSON.stringify({ expectedUpdatedAt: null, stage: 'ganho', dealValue: 300000 }),
     });
     expect(res.status).toBe(200);
 
@@ -137,7 +137,7 @@ describe('PATCH /api/crm/leads/:phone — fechamento separado do Financeiro', ()
     const res = await fetch(`${baseUrl}/api/crm/leads/595981111111`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ stage: 'ganho' }),
+      body: JSON.stringify({ expectedUpdatedAt: null, stage: 'ganho' }),
     });
     expect(res.status).toBe(200);
     const rows = (supabase as any).__tables.financial_transactions || [];
@@ -148,7 +148,7 @@ describe('PATCH /api/crm/leads/:phone — fechamento separado do Financeiro', ()
     const res = await fetch(`${baseUrl}/api/crm/leads/595981111111`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ stage: 'negociacao', dealValue: 300000 }),
+      body: JSON.stringify({ expectedUpdatedAt: null, stage: 'negociacao', dealValue: 300000 }),
     });
     expect(res.status).toBe(200);
     const rows = (supabase as any).__tables.financial_transactions || [];
@@ -161,14 +161,14 @@ describe('CRM — fechamento, tarefas e valores independentes de cobranças', ()
     const existing = { id: 'financeiro-existente', tenant_id: TENANT_A, amount: 50000, status: 'pendente' };
     supabase.__tables.financial_transactions = [existing];
     for (const patch of [{ stage: 'ganho', dealValue: 300000 }, { stage: 'ganho', dealValue: 400000, notes: [] }]) {
-      const res = await fetch(`${baseUrl}/api/crm/leads/595981111111`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+      const res = await fetch(`${baseUrl}/api/crm/leads/595981111111`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...patch, expectedUpdatedAt: supabase.__tables.crm_lead_state.find((row: any) => row.phone === '595981111111')?.updated_at ?? null }) });
       expect(res.status).toBe(200);
     }
     expect(supabase.__tables.financial_transactions).toEqual([existing]);
   });
   it('mantém o prazo ISO da tarefa ao salvar e listar novamente', async () => {
     const tasks = [{ id: 'retorno', title: 'Revisar proposta', dueDate: '2026-11-24T18:30:00.000Z', completed: false, assignedOperator: 'Ana' }];
-    const res = await fetch(`${baseUrl}/api/crm/leads/595981111111`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks }) });
+    const res = await fetch(`${baseUrl}/api/crm/leads/595981111111`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedUpdatedAt: null, tasks }) });
     expect(res.status).toBe(200);
     const list = await (await fetch(`${baseUrl}/api/crm/leads`)).json();
     expect(list.leads.find((item: any) => item.phone === '595981111111').tasks).toEqual(tasks);
@@ -208,5 +208,20 @@ describe('isolamento entre tenants', () => {
     const data = await res.json();
     expect(data.leads).toHaveLength(0);
     server2.close();
+  });
+});
+
+
+describe('CRM — controle de concorrência', () => {
+  it('recusa gravação sem versão para não sobrescrever dados de outra tela', async () => {
+    const res = await fetch(`${baseUrl}/api/crm/leads/595982222222`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ notes: [] }) });
+    expect(res.status).toBe(428);
+  });
+  it('duas telas não conseguem gravar com a mesma versão', async () => {
+    const save = (notes: unknown[]) => fetch(`${baseUrl}/api/crm/leads/595982222222`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedUpdatedAt: NOW, notes }) });
+    const note = { id: 'new', text: 'Não sobrescrever', authorName: 'Ana', createdAt: NOW };
+    expect((await save([note])).status).toBe(200);
+    expect((await save([])).status).toBe(409);
+    expect(supabase.__tables.crm_lead_state.find((row: any) => row.phone === '595982222222')?.notes).toEqual([note]);
   });
 });

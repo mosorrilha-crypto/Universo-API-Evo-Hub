@@ -83,13 +83,17 @@ export interface CrmLeadStatePatch {
   tasks?: CrmTask[];
 }
 
+export class CrmConflictError extends Error {
+  constructor() { super('Este contato foi alterado por outro operador. Recarregue antes de salvar novamente.'); this.name = 'CrmConflictError'; }
+}
+
 /**
  * Upsert de verdade (cria se não existir, atualiza se existir) — diferente
  * de updateConversationState (que exige a conversa já existir), porque um
  * lead de CRM pode ser cadastrado manualmente ("+ Novo Lead Real") antes de
  * qualquer conversa real acontecer nesse telefone.
  */
-export async function upsertCrmLeadState(tenantId: string, phone: string, patch: CrmLeadStatePatch, changedBy?: string): Promise<CrmLeadState> {
+export async function upsertCrmLeadState(tenantId: string, phone: string, patch: CrmLeadStatePatch, changedBy?: string, expectedUpdatedAt?: string | null): Promise<CrmLeadState> {
   const db = getDb();
   let previousStage: string | undefined;
   if (patch.stage !== undefined) {
@@ -106,12 +110,20 @@ export async function upsertCrmLeadState(tenantId: string, phone: string, patch:
   if (patch.notes !== undefined) update.notes = patch.notes;
   if (patch.tasks !== undefined) update.tasks = patch.tasks;
 
-  const { data, error } = await db
-    .from('crm_lead_state')
-    .upsert(update, { onConflict: 'tenant_id,phone' })
-    .select(CRM_LEAD_STATE_COLUMNS)
-    .single();
+  // A comparação e a escrita são uma única operação no Postgres.
+  // null significa que o formulário foi carregado antes de existir estado CRM.
+  if (typeof expectedUpdatedAt === 'string') {
+    update.updated_at = new Date(Math.max(Date.now(), Date.parse(expectedUpdatedAt) + 1)).toISOString();
+  }
+  const query = expectedUpdatedAt === undefined
+    ? db.from('crm_lead_state').upsert(update, { onConflict: 'tenant_id,phone' })
+    : expectedUpdatedAt === null
+      ? db.from('crm_lead_state').insert(update)
+      : db.from('crm_lead_state').update(update).eq('tenant_id', tenantId).eq('phone', phone).eq('updated_at', expectedUpdatedAt);
+  const { data, error } = await query.select(CRM_LEAD_STATE_COLUMNS).maybeSingle();
+  if (error?.code === '23505' && expectedUpdatedAt === null) throw new CrmConflictError();
   if (error) throw error;
+  if (!data) throw new CrmConflictError();
 
   if (patch.stage !== undefined && patch.stage !== previousStage) {
     await recordCrmStageChange(tenantId, phone, previousStage, patch.stage, changedBy);

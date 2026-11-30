@@ -92,6 +92,13 @@ export const OperatorCRM: React.FC<OperatorCRMProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [stageFilter, setStageFilter] = useState<string>('all');
   const [selectedLead, setSelectedLead] = useState<LeadInfo | null>(null);
+  useEffect(() => {
+    setSelectedLead(current => {
+      if (!current) return null;
+      const fresh = leads.find(lead => lead.id === current.id);
+      return fresh && fresh.crmVersion !== current.crmVersion ? fresh : current;
+    });
+  }, [leads]);
   type InternalSection = 'today' | 'pipeline' | 'filters' | 'activities';
   const [internalSection, setInternalSection] = useState<InternalSection>('today');
 
@@ -120,7 +127,7 @@ export const OperatorCRM: React.FC<OperatorCRMProps> = ({
   const [leadSegment, setLeadSegment] = useState('Orçamento Comercial / Serviços');
   const [leadNotes, setLeadNotes] = useState('');
 
-  const handleCreateNewLead = (e: React.FormEvent) => {
+  const handleCreateNewLead = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!leadName.trim() || !leadPhone.trim()) return;
 
@@ -159,7 +166,7 @@ export const OperatorCRM: React.FC<OperatorCRMProps> = ({
       }] : [],
     };
 
-    onUpdateLead(newLead);
+    if (await onUpdateLead(newLead) === false) return;
     setIsNewLeadModalOpen(false);
 
     // Reset Form
@@ -271,19 +278,19 @@ export const OperatorCRM: React.FC<OperatorCRMProps> = ({
     if (item.kind === 'escalation') onGoToEscalations?.();
   };
 
-  const handleStageChange = (lead: LeadInfo, newStage: CRMStage) => {
+  const handleStageChange = async (lead: LeadInfo, newStage: CRMStage) => {
     const updated: LeadInfo = {
       ...lead,
       crmStage: newStage,
       assignedOperator: lead.assignedOperator || currentUser.name,
     };
-    onUpdateLead(updated);
+    if (await onUpdateLead(updated) === false) return;
     if (selectedLead && selectedLead.id === lead.id) {
       setSelectedLead(updated);
     }
   };
 
-  const handleAddNote = (e: React.FormEvent) => {
+  const handleAddNote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedLead || !newNoteText.trim()) return;
 
@@ -299,7 +306,7 @@ export const OperatorCRM: React.FC<OperatorCRMProps> = ({
       crmNotes: [note, ...(selectedLead.crmNotes || [])],
     };
 
-    onUpdateLead(updated);
+    if (await onUpdateLead(updated) === false) return;
     setSelectedLead(updated);
     setNewNoteText('');
   };
@@ -338,7 +345,7 @@ export const OperatorCRM: React.FC<OperatorCRMProps> = ({
     } finally { setIsSavingTask(false); }
   };
 
-  const handleToggleTask = (taskToToggle: CRMTask) => {
+  const handleToggleTask = async (taskToToggle: CRMTask) => {
     if (!selectedLead) return;
     const updatedTasks = (selectedLead.crmTasks || []).map((t) =>
       t.id === taskToToggle.id ? { ...t, completed: !t.completed } : t
@@ -349,17 +356,17 @@ export const OperatorCRM: React.FC<OperatorCRMProps> = ({
       crmTasks: updatedTasks,
     };
 
-    onUpdateLead(updated);
+    if (await onUpdateLead(updated) === false) return;
     setSelectedLead(updated);
   };
 
-  const handleUpdateDealValue = (value: number) => {
+  const handleUpdateDealValue = async (value: number) => {
     if (!selectedLead) return;
     const updated: LeadInfo = {
       ...selectedLead,
       dealValue: value,
     };
-    onUpdateLead(updated);
+    if (await onUpdateLead(updated) === false) return;
     setSelectedLead(updated);
   };
 
