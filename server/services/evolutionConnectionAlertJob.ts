@@ -28,6 +28,7 @@ import { sendWhatsAppTemplateMessage } from './metaSend';
 import { resolveMetaCredentialsForTenant } from './tenantResolver';
 import { sendPushToTenant } from './webPush';
 import { decryptSecret } from './tokenCrypto';
+import { META_SHARED_TENANT_ID } from './tenantContext';
 
 const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
 const DEFAULT_DISCONNECTED_THRESHOLD_MS = 5 * 60 * 1000;
@@ -162,7 +163,9 @@ export async function checkEvolutionConnectionsAndAlert(deps: EvolutionConnectio
     console.warn('⚠️  [Alerta conexão WhatsApp] Falha ao listar instâncias Evolution:', (error as Error).message);
     return;
   }
-  const rows = (data as EvolutionCredentialRow[]) || [];
+  const rows = ((data as EvolutionCredentialRow[]) || []).filter(
+    (row) => !META_SHARED_TENANT_ID || row.tenant_id !== META_SHARED_TENANT_ID
+  );
   for (const row of rows) {
     try {
       await runWithTenantDbContext({ tenantId: row.tenant_id, source: 'job' }, () => checkOneTenant(row, deps));
