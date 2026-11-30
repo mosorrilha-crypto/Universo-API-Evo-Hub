@@ -544,17 +544,22 @@ export async function recordIncomingMessage(
   replyToMessageId?: string,
   /** TASK-0171 — número (Meta) que essa mensagem chegou, só usado se a conversa ainda não existir (ver getOrCreateConversationRow). */
   phoneNumberId?: string,
-  mediaStatus?: 'pending' | 'stored' | 'failed'
+  mediaStatus?: 'pending' | 'stored' | 'failed',
+  mediaSource?: { provider: 'meta' | 'evolution'; ref: Record<string, unknown> }
 ): Promise<StoredConversation> {
   const db = getDb();
   const conv = await getOrCreateConversationRow(tenantId, phone, name, phoneNumberId);
   const id = customId || `wa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const mediaFields = message.type === 'image' || message.type === 'file'
-    ? { media_status: mediaStatus || 'stored', media_updated_at: new Date().toISOString() }
+  const mediaFields = message.type === 'image' || message.type === 'file' || message.type === 'audio'
+    ? {
+        media_status: mediaStatus || 'stored',
+        media_updated_at: new Date().toISOString(),
+        ...(mediaSource ? { media_source_provider: mediaSource.provider, media_source_ref: mediaSource.ref } : {}),
+      }
     : {};
   const { error } = await db
     .from('messages')
-    .insert({ id, tenant_id: tenantId, conversation_id: conv.id, sender: 'lead', type: message.type, text: message.text ?? null, reply_to_message_id: replyToMessageId || null, ...originalMessageTime(message.timestamp), ...mediaFields });
+    .upsert({ id, tenant_id: tenantId, conversation_id: conv.id, sender: 'lead', type: message.type, text: message.text ?? null, reply_to_message_id: replyToMessageId || null, ...originalMessageTime(message.timestamp), ...mediaFields }, { onConflict: 'id', ignoreDuplicates: true });
   if (error) {
     // Achado consultando uma lead real com ctwa_clid gravado mas 0 mensagens:
     // este erro só era logado, nunca relançado — o try/catch em webhooks.ts

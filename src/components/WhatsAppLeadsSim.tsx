@@ -278,7 +278,7 @@ interface WhatsAppLeadsSimProps {
 // Carrega e exibe uma imagem real que o cliente mandou pelo WhatsApp (ex:
 // comprovante de pagamento) — buscada via rota autenticada (nunca pública,
 // pode conter dado sensível), em vez do placeholder genérico de antes.
-const RealClientImage: React.FC<{ messageId: string; mediaStatus?: 'pending' | 'stored' | 'failed'; onOpen: (url: string) => void }> = ({ messageId, mediaStatus, onOpen }) => {
+const RealClientImage: React.FC<{ messageId: string; phone: string; retryableSource?: boolean; mediaStatus?: 'pending' | 'stored' | 'failed'; onOpen: (url: string) => void }> = ({ messageId, phone, retryableSource = true, mediaStatus, onOpen }) => {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   // TASK-0392 (achado real: "as imagens não estão carregando", reproduzido
@@ -291,6 +291,30 @@ const RealClientImage: React.FC<{ messageId: string; mediaStatus?: 'pending' | '
   // transitórias e não precisam de recarregar a página inteira.
   const [failReason, setFailReason] = useState<string | null>(null);
   const [retryToken, setRetryToken] = useState(0);
+  const [retryingSource, setRetryingSource] = useState(false);
+
+  const retryFromProvider = async (event: React.MouseEvent) => {
+    event.stopPropagation();
+    if (!retryableSource) {
+      setRetryToken((token) => token + 1);
+      return;
+    }
+    setRetryingSource(true);
+    try {
+      const response = await apiFetch(`/api/conversations/${encodeURIComponent(phone)}/messages/${encodeURIComponent(messageId)}/retry-media`, { method: 'POST' });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        setFailReason(payload?.error || `HTTP ${response.status}`);
+      } else {
+        setFailReason(null);
+      }
+      setRetryToken((token) => token + 1);
+    } catch (error) {
+      setFailReason(error instanceof Error ? error.message : 'falha ao buscar mídia');
+    } finally {
+      setRetryingSource(false);
+    }
+  };
 
   // TASK-0401 (achado real: imagens de lead confirmadas salvas no R2 — no
   // desktop abriam normalmente — mas continuavam "indisponíveis" no celular
@@ -349,10 +373,11 @@ const RealClientImage: React.FC<{ messageId: string; mediaStatus?: 'pending' | '
         <span>Imagem indisponível{failReason ? ` (${failReason})` : ''}</span>
         <button
           type="button"
-          onClick={(e) => { e.stopPropagation(); setRetryToken((t) => t + 1); }}
+          onClick={retryFromProvider}
+          disabled={retryingSource}
           className="text-emerald-400 hover:text-emerald-300 underline underline-offset-2"
         >
-          Tentar novamente
+          {retryingSource ? 'Buscando original...' : 'Baixar novamente do WhatsApp'}
         </button>
       </div>
     );
@@ -6325,7 +6350,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                                   conversations.ts, que salva sob o mesmo messageId da mensagem) — só
                                   faltava carregar pro sender 'agent' também. */}
                               {!msg.mediaUrl && (selectedLead as any)?.isReal && (
-                                <RealClientImage messageId={msg.id} mediaStatus={msg.mediaStatus} onOpen={setViewImageUrl} />
+                                <RealClientImage messageId={msg.id} phone={selectedLead.phone} retryableSource={msg.sender === 'lead'} mediaStatus={msg.mediaStatus} onOpen={setViewImageUrl} />
                               )}
                               <p className="text-xs px-2.5 pt-1.5 pb-2.5">
                                 {msg.text}

@@ -66,15 +66,28 @@ export async function getMediaImage(
 ): Promise<{ buffer: Buffer; contentType: string } | null> {
   const config = getObjectStorageConfig();
   let result: { buffer: Buffer; contentType: string } | null = null;
+  let storageError: unknown;
   if (config) {
     try {
       result = await getObject(config, storagePath(messageId));
     } catch (err: any) {
       console.warn(`⚠️  [Mídia] Falha ao ler R2; tentando Storage legado (message_id=${messageId}):`, err?.message || err);
+      storageError = err;
     }
   }
-  const legacy = result ? null : await getLegacySupabaseStorageObject(supabaseUrl, supabaseKey, storagePath(messageId));
+  let legacy: { buffer: Buffer; contentType: string } | null = null;
+  if (!result) {
+    try {
+      legacy = await getLegacySupabaseStorageObject(supabaseUrl, supabaseKey, storagePath(messageId));
+    } catch (err) {
+      storageError ||= err;
+    }
+  }
   const found = result || legacy;
+  if (!found && storageError) throw storageError;
+  if (!found && !config && (!supabaseUrl || !supabaseKey)) {
+    throw new Error('Nenhum armazenamento de mídia está configurado no servidor.');
+  }
   if (!found) return null;
   const contentType = found.contentType || (messageId.startsWith('wa-') ? 'audio/ogg; codecs=opus' : 'image/jpeg');
   return { buffer: found.buffer, contentType };

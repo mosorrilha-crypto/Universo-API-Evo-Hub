@@ -770,10 +770,27 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
         // mandando mensagem direto pra um número de disparo antes de
         // qualquer campanha) — ver getOrCreateConversationRow.
         const inboundMetaPhoneNumberId = resolvedTenant.provider === 'meta' ? resolvedTenant.metaPhoneNumberId : undefined;
+        const mediaSource = msg.provider === 'meta'
+          ? {
+              provider: 'meta' as const,
+              ref: {
+                phoneNumberId: msg.phoneNumberId,
+                mediaId: msg.metaAudio?.mediaId || msg.metaImage?.mediaId || msg.metaSticker?.mediaId,
+              },
+            }
+          : msg.provider === 'evolution'
+          ? {
+              provider: 'evolution' as const,
+              ref: {
+                instanceName: msg.instanceName,
+                messageKey: msg.evolutionMessageKey ?? { id: msg.messageId, remoteJid: `${msg.from}@s.whatsapp.net` },
+              },
+            }
+          : undefined;
 
         if (msg.type === 'audio') {
-          await recordIncomingMessage(tenantId, msg.from, msg.contactName, { type: 'audio', text: '🎤 Transcrevendo áudio...', timestamp: messageTimestamp }, msg.messageId, undefined, inboundMetaPhoneNumberId);
-          enqueueTranscriptionJob(msg, resolvedTenant);
+          await recordIncomingMessage(tenantId, msg.from, msg.contactName, { type: 'audio', text: '🎤 Transcrevendo áudio...', timestamp: messageTimestamp }, msg.messageId, undefined, inboundMetaPhoneNumberId, 'pending', mediaSource);
+          await enqueueTranscriptionJob(msg, resolvedTenant);
           enqueued += 1;
         } else if (msg.type === 'text') {
           await recordIncomingMessage(tenantId, msg.from, msg.contactName, { type: 'text', text: msg.text, timestamp: messageTimestamp }, msg.provider === 'evolution' ? msg.messageId : undefined, undefined, inboundMetaPhoneNumberId);
@@ -806,7 +823,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
           // webhookParsers.ts) preserva o que o cliente escreveu; a UI
           // (WhatsAppLeadsSim.tsx) já mostra esse texto como legenda abaixo da
           // foto, então só precisa chegar até aqui.
-          await recordIncomingMessage(tenantId, msg.from, msg.contactName, { type: 'image', text: msg.caption || '📷 Imagem recebida', timestamp: messageTimestamp }, msg.messageId, undefined, inboundMetaPhoneNumberId, 'pending');
+          await recordIncomingMessage(tenantId, msg.from, msg.contactName, { type: 'image', text: msg.caption || '📷 Imagem recebida', timestamp: messageTimestamp }, msg.messageId, undefined, inboundMetaPhoneNumberId, 'pending', mediaSource);
 
           // Uma única promise de download, reaproveitada abaixo (await duas
           // vezes na mesma promise não baixa a imagem de novo) — mantém o
@@ -950,7 +967,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
           // (webp) exatamente como já funcionam pra foto. Deliberadamente
           // SEM a análise de comprovante de pagamento acima (isso é
           // específico de foto sendo comprovante — uma figurinha nunca é).
-          await recordIncomingMessage(tenantId, msg.from, msg.contactName, { type: 'image', text: friendlyLabelForOtherType('sticker'), timestamp: messageTimestamp }, msg.messageId, undefined, inboundMetaPhoneNumberId, 'pending');
+          await recordIncomingMessage(tenantId, msg.from, msg.contactName, { type: 'image', text: friendlyLabelForOtherType('sticker'), timestamp: messageTimestamp }, msg.messageId, undefined, inboundMetaPhoneNumberId, 'pending', mediaSource);
           const metaSticker = msg.metaSticker;
           const stickerDownloadPromise = metaSticker
             ? withMediaDownloadRetry(() => downloadMetaMedia(metaSticker.mediaId, resolvedTenant.metaAccessToken))
@@ -991,8 +1008,16 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
           }
         );
       } catch (err: any) {
-        await unmarkProcessed(dedupeKey);
+        try {
+          await unmarkProcessed(dedupeKey);
+        } catch (unmarkErr: any) {
+          console.error(`❌ [Webhook ${msg.provider}] Não foi possível liberar a chave de reentrega ${dedupeKey}:`, unmarkErr?.message || unmarkErr);
+        }
         console.error(`❌ [Webhook ${msg.provider}] Falha ao processar mensagem ${msg.messageId} de ${msg.from} — desmarcada pra reentrega tentar de novo:`, err.message);
+        // O provedor só repete a entrega quando recebe HTTP não-2xx. Desmarcar
+        // a chave sozinho deixava a mensagem pronta para retry, mas o 200 no
+        // handler escondia a falha e encerrava a tentativa no Meta/Evolution.
+        throw err;
       }
     }
     return enqueued;
@@ -1186,21 +1211,28 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
   // Meta (WhatsApp Cloud API oficial/Instagram) ou aliases legados dela,
   // que a Meta sempre assina — mantêm a exigência.
   router.get('/webhook', handleWebhookVerification);
-  router.post('/webhook', (req, res) => handleWebhookPayload(req, res, true));
+  const postWebhook = (requireMetaSignature: boolean) => (req: any, res: any) => {
+    void handleWebhookPayload(req, res, requireMetaSignature).catch((err: any) => {
+      console.error('❌ Webhook: processamento incompleto; respondendo com erro para permitir reentrega:', err?.message || err);
+      if (!res.headersSent) res.status(500).json({ error: 'Falha temporária ao processar webhook. Tente novamente.' });
+    });
+  };
+
+  router.post('/webhook', postWebhook(true));
 
   router.get('/api/webhooks/meta', handleWebhookVerification);
-  router.post('/api/webhooks/meta', (req, res) => handleWebhookPayload(req, res, true));
+  router.post('/api/webhooks/meta', postWebhook(true));
 
   router.get('/api/webhooks/evolution', handleWebhookVerification);
-  router.post('/api/webhooks/evolution', (req, res) => handleWebhookPayload(req, res, false));
+  router.post('/api/webhooks/evolution', postWebhook(false));
 
   router.get('/api/webhooks/whatsapp', handleWebhookVerification);
-  router.post('/api/webhooks/whatsapp', (req, res) => handleWebhookPayload(req, res, true));
+  router.post('/api/webhooks/whatsapp', postWebhook(true));
 
   // Alias só pra clareza ao cadastrar o webhook do produto Instagram no App
   // da Meta — mesmo handler genérico acima, que já despacha por body.object.
   router.get('/api/webhooks/instagram', handleWebhookVerification);
-  router.post('/api/webhooks/instagram', (req, res) => handleWebhookPayload(req, res, true));
+  router.post('/api/webhooks/instagram', postWebhook(true));
 
   return router;
 }

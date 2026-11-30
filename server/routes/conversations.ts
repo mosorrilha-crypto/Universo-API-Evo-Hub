@@ -68,6 +68,8 @@ import { getTenantPromptLayerRow, setTenantPromptLayer, clearTenantPromptLayer }
 import bcrypt from 'bcrypt';
 import { getQuickReplies, setQuickReplies } from '../services/quickRepliesStore';
 import { getMediaImage, saveMediaImage } from '../services/mediaImageStore';
+import { downloadMetaMedia, downloadEvolutionMedia, withMediaDownloadRetry } from '../services/mediaDownload';
+import { resolveTenantByPhoneNumberId, resolveTenantByEvolutionInstance } from '../services/tenantResolver';
 import { transcribeAudio, isRealTranscriptionSource } from '../services/geminiTranscription';
 import { extractPaymentProofDataWithGemini } from '../services/paymentReceiptAnalysis';
 import { transcodeToWhatsAppVoiceNote } from '../services/audioTranscode';
@@ -326,6 +328,50 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
     res.setHeader('Cache-Control', 'private, max-age=3600');
     res.setHeader('Vary', 'Authorization');
     res.send(media.buffer);
+  }));
+
+  // Retry real: reobtém os bytes no provedor original e grava novamente no
+  // object storage. GET /api/media/:id sozinho só relia o mesmo objeto 404.
+  router.post('/api/conversations/:phone/messages/:messageId/retry-media', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const tenantId = tenantOf(req);
+    const { phone, messageId } = req.params;
+    const conversation = await getConversation(tenantId, phone);
+    const message = conversation?.messages.find((item) => item.id === messageId);
+    if (!message) return res.status(404).json({ error: 'Mensagem não encontrada.' });
+    if (message.type !== 'image' && message.type !== 'audio') return res.status(400).json({ error: 'Esta mensagem não possui mídia recuperável.' });
+
+    const { data: source, error } = await getDb().from('messages')
+      .select('media_source_provider, media_source_ref, media_attempts')
+      .eq('tenant_id', tenantId).eq('id', messageId).maybeSingle();
+    if (error) throw error;
+    const ref = source?.media_source_ref as Record<string, any> | null;
+    if (!ref) return res.status(409).json({ error: 'A origem da mídia não está disponível para nova tentativa.' });
+
+    let downloaded: { base64: string; mimeType: string };
+    if (source.media_source_provider === 'meta' && typeof ref.mediaId === 'string') {
+      const resolved = await resolveTenantByPhoneNumberId(ref.phoneNumberId, { metaAccessToken, metaPhoneNumberId });
+      if (!resolved.tenantId || resolved.tenantId !== tenantId || resolved.unknownChannel) {
+        return res.status(409).json({ error: 'Não foi possível validar o número de origem da mídia.' });
+      }
+      downloaded = await withMediaDownloadRetry(() => downloadMetaMedia(ref.mediaId, resolved.metaAccessToken));
+    } else if (source.media_source_provider === 'evolution' && typeof ref.instanceName === 'string' && ref.messageKey) {
+      const resolved = await resolveTenantByEvolutionInstance(ref.instanceName, { evolutionInstanceName, evolutionApiUrl, evolutionApiKey });
+      if (!resolved.tenantId || resolved.tenantId !== tenantId || resolved.unknownChannel) {
+        return res.status(409).json({ error: 'Não foi possível validar a instância de origem da mídia.' });
+      }
+      downloaded = await withMediaDownloadRetry(() => downloadEvolutionMedia(ref.messageKey, resolved.evolutionInstanceName, resolved.evolutionApiUrl, resolved.evolutionApiKey));
+    } else {
+      return res.status(409).json({ error: 'A referência original da mídia está incompleta.' });
+    }
+
+    const stored = await saveMediaImage(supabaseUrl, supabaseKey, messageId, downloaded.base64, downloaded.mimeType);
+    await updateMessageMediaStatus(tenantId, messageId, stored ? 'stored' : 'failed', {
+      attempts: (source?.media_attempts || 0) + 1,
+      mimeType: downloaded.mimeType,
+      error: stored ? undefined : 'O download foi concluído, mas o armazenamento não aceitou o arquivo.',
+    });
+    if (!stored) return res.status(503).json({ error: 'A mídia foi baixada, mas não pôde ser salva agora.' });
+    return res.status(200).json({ success: true });
   }));
 
   /**

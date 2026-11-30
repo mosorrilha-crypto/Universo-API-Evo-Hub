@@ -1,7 +1,7 @@
 import type { GoogleGenAI } from '@google/genai';
 import { transcribeAudio, isRealTranscriptionSource, type TranscribeAudioOutcome } from './geminiTranscription';
 import { downloadMetaMedia, downloadEvolutionMedia } from './mediaDownload';
-import { updateMessageText, recordOutgoingMessage, getConversation, markGeoRestricted, shouldBlockForAdsOnlyMode, attachCatalogClickIfMatched, markSpecialistInvoked } from './conversationStore';
+import { updateMessageText, updateMessageMediaStatus, recordOutgoingMessage, getConversation, markGeoRestricted, shouldBlockForAdsOnlyMode, attachCatalogClickIfMatched, markSpecialistInvoked } from './conversationStore';
 import { emitAiReplyStatus } from './conversationEvents';
 import { saveMediaImage } from './mediaImageStore';
 import { sendBubbles, type OutboundChannel } from './sendBubbles';
@@ -20,6 +20,8 @@ import type { ResolvedTenant } from './tenantResolver';
 import type { ParsedIncomingMessage } from './webhookParsers';
 import { bufferIncomingAudioText, startAudioBufferRecoverySweeper, takePendingAudioBufferTexts } from './audioMessageBuffer';
 import { markGenerating, unmarkGenerating } from './generatingLock';
+import { getPlatformDb } from './db';
+import { resolveTenantByPhoneNumberId, resolveTenantByEvolutionInstance, resolveTenantByInstagramAccountId } from './tenantResolver';
 
 export interface TranscriptionJob {
   message: ParsedIncomingMessage;
@@ -50,22 +52,30 @@ export interface TranscriptionQueueDeps {
   supabaseKey?: string;
 }
 
-/**
- * Fila de processamento assíncrono em memória — os webhooks respondem 200
- * na hora, o download+transcrição roda em background por um worker único.
- * Sem persistência: se o processo reiniciar, jobs pendentes se perdem.
- * Substituir por Redis/BullMQ é a Fase 5 (Epic 5.1), quando o volume real
- * justificar múltiplos workers e reentrega garantida.
- */
-const queue: TranscriptionJob[] = [];
 const recentResults: TranscriptionJobResult[] = [];
 const MAX_RECENT_RESULTS = 200;
 let totalProcessed = 0;
 let totalFailed = 0;
+let pendingQueue = 0;
 let workerStarted = false;
 
-export function enqueueTranscriptionJob(message: ParsedIncomingMessage, resolvedTenant: ResolvedTenant) {
-  queue.push({ message, resolvedTenant, createdAt: new Date().toISOString() });
+/** Grava a mensagem sem credenciais; o worker resolve tokens atuais ao executar. */
+export async function enqueueTranscriptionJob(message: ParsedIncomingMessage, resolvedTenant: ResolvedTenant): Promise<void> {
+  const db = getPlatformDb();
+  const { error } = await db.from('transcription_jobs').upsert({
+    tenant_id: resolvedTenant.tenantId,
+    message_id: message.messageId,
+    provider: message.provider,
+    payload: message,
+    status: 'pending',
+    attempts: 0,
+    next_attempt_at: new Date().toISOString(),
+    last_error: null,
+    locked_at: null,
+    updated_at: new Date().toISOString(),
+  }, { onConflict: 'tenant_id,message_id', ignoreDuplicates: true });
+  if (error) throw new Error(`Não foi possível persistir o áudio para transcrição: ${error.message}`);
+  pendingQueue += 1;
 }
 
 export function getQueueStats() {
@@ -74,7 +84,7 @@ export function getQueueStats() {
 
   return {
     activeWorkers: workerStarted ? 1 : 0,
-    pendingQueue: queue.length,
+    pendingQueue,
     processedTotal: totalProcessed,
     failedTotal: totalFailed,
     avgLatencyMs,
@@ -94,14 +104,74 @@ export function startTranscriptionWorker(deps: TranscriptionQueueDeps) {
 }
 
 async function processLoop(deps: TranscriptionQueueDeps) {
-  // Loop infinito e deliberado: é o worker da fila, roda pela vida do processo.
+  // Fila no Postgres: jobs sobrevivem a restart e o RPC usa SKIP LOCKED para
+  // impedir que duas instâncias do serviço transcrevam o mesmo áudio.
   for (;;) {
-    const job = queue.shift();
-    if (!job) {
+    let claimed: any = null;
+    try {
+      const { data, error } = await getPlatformDb().rpc('claim_transcription_job');
+      if (error) throw error;
+      claimed = Array.isArray(data) ? data[0] : data;
+    } catch (err) {
+      console.warn('⚠️ [Fila de Transcrição] Não foi possível consultar fila persistente:', (err as Error).message);
       await new Promise((resolve) => setTimeout(resolve, 1000));
       continue;
     }
-    await processJob(job, deps);
+    if (!claimed) {
+      if (Date.now() % 10_000 < 1_100) {
+        try {
+          const { count, error } = await getPlatformDb().from('transcription_jobs').select('id', { count: 'exact', head: true }).eq('status', 'pending');
+          if (!error && count !== null && count !== undefined) pendingQueue = count;
+        } catch (err) {
+          console.warn('⚠️ [Fila de Transcrição] Falha ao atualizar a contagem pendente:', (err as Error).message);
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      continue;
+    }
+    pendingQueue = Math.max(0, pendingQueue - 1);
+
+    const message = claimed.payload as ParsedIncomingMessage;
+    const resolvedTenant = message.provider === 'evolution'
+      ? await resolveTenantByEvolutionInstance(message.instanceName, {
+          evolutionInstanceName: deps.evolutionInstanceName,
+          evolutionApiUrl: deps.evolutionApiUrl,
+          evolutionApiKey: deps.evolutionApiKey,
+        })
+      : message.provider === 'instagram'
+      ? await resolveTenantByInstagramAccountId(message.instagramAccountId)
+      : await resolveTenantByPhoneNumberId(message.phoneNumberId, {
+          metaAccessToken: deps.metaAccessToken,
+          metaPhoneNumberId: deps.metaPhoneNumberId,
+        });
+
+    try {
+      if (!resolvedTenant.tenantId || resolvedTenant.tenantId !== claimed.tenant_id || resolvedTenant.unknownChannel) {
+        throw new Error('Não foi possível revalidar o tenant/canal do áudio pendente.');
+      }
+      const succeeded = await processJob({ message, resolvedTenant, createdAt: claimed.created_at }, deps);
+      if (!succeeded) throw new Error('Download/transcrição falhou; o job será tentado novamente.');
+      const { error } = await getPlatformDb().from('transcription_jobs').update({ status: 'completed', locked_at: null, last_error: null, updated_at: new Date().toISOString() }).eq('id', claimed.id);
+      if (error) throw error;
+    } catch (err: any) {
+      const attempts = Number(claimed.attempts || 1);
+      const terminal = attempts >= 5;
+      const retryAt = new Date(Date.now() + Math.min(60_000 * 2 ** Math.max(0, attempts - 1), 30 * 60_000)).toISOString();
+      await getPlatformDb().from('transcription_jobs').update({
+        status: terminal ? 'failed' : 'pending',
+        next_attempt_at: retryAt,
+        locked_at: null,
+        last_error: String(err?.message || err).slice(0, 500),
+        updated_at: new Date().toISOString(),
+      }).eq('id', claimed.id);
+      if (terminal) {
+        await runWithTenantDbContext({ tenantId: claimed.tenant_id, source: 'job' }, async () => {
+          await updateMessageMediaStatus(claimed.tenant_id, message.messageId, 'failed', { attempts, error: String(err?.message || err) });
+          await updateMessageText(claimed.tenant_id, message.from, message.messageId, '🎤 Áudio recebido — não foi possível carregar ou transcrever automaticamente. Tente novamente.');
+        }).catch((updateError) => console.warn('⚠️ [Fila de Transcrição] Falha ao atualizar a mensagem após as tentativas:', (updateError as Error).message));
+      }
+      console.warn(`❌ [Fila de Transcrição] tenant=${claimed.tenant_id} ${message.messageId} ${terminal ? 'esgotou tentativas' : 'será reprocessado'}:`, err?.message || err);
+    }
   }
 }
 
@@ -124,7 +194,7 @@ async function processLoop(deps: TranscriptionQueueDeps) {
  * porque mockam a camada de dados inteira, nunca exercitando o `getDb()`
  * real.
  */
-export async function processJob(job: TranscriptionJob, deps: TranscriptionQueueDeps) {
+export async function processJob(job: TranscriptionJob, deps: TranscriptionQueueDeps): Promise<boolean> {
   const { resolvedTenant } = job;
   return runWithTenantDbContext({ tenantId: resolvedTenant.tenantId, source: 'job' }, () => processJobWithTenantContext(job, deps));
 }
@@ -390,7 +460,12 @@ async function processJobWithTenantContext(job: TranscriptionJob, deps: Transcri
     // Mesmo bucket/rota já usados pra imagem recebida (GET
     // /api/media/:messageId), indexado pelo mesmo message_id da mensagem já
     // gravada (recordIncomingMessage em webhooks.ts).
-    await saveMediaImage(deps.supabaseUrl, deps.supabaseKey, message.messageId, audioBase64!, mimeType || 'audio/ogg');
+    const audioStored = await saveMediaImage(deps.supabaseUrl, deps.supabaseKey, message.messageId, audioBase64!, mimeType || 'audio/ogg');
+    await updateMessageMediaStatus(tenantId, message.messageId, audioStored ? 'stored' : 'failed', {
+      attempts: 1,
+      mimeType: mimeType || 'audio/ogg',
+      error: audioStored ? undefined : 'Áudio baixado, mas o object storage não aceitou o arquivo.',
+    });
 
     const outcome = await transcribeAudio(deps.getAi(), audioBase64, mimeType, {
       leadName: message.contactName,
@@ -461,10 +536,12 @@ async function processJobWithTenantContext(job: TranscriptionJob, deps: Transcri
         )
       );
     }
+    return true;
   } catch (err: any) {
     totalFailed += 1;
     recordResult({ job, status: 'failed', error: err.message, finishedAt: new Date().toISOString(), latencyMs: Date.now() - startedAt });
     console.warn(`❌ [Fila de Transcrição] tenant=${tenantId} ${message.provider} ${message.messageId} falhou:`, err.message);
+    return false;
   }
 }
 
