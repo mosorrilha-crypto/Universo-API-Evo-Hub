@@ -17,7 +17,7 @@
  *     descartar e logar pra investigação manual.
  */
 import { getPlatformDb } from './db';
-import { LEGACY_DEFAULT_TENANT_ID } from './tenantContext';
+import { isMetaSharedTenant, LEGACY_DEFAULT_TENANT_ID, META_SHARED_TENANT_ID } from './tenantContext';
 import { decryptSecret } from './tokenCrypto';
 
 /**
@@ -106,7 +106,12 @@ export async function resolveTenantByPhoneNumberId(
       return { tenantId: '', unknownChannel: true };
     }
   }
-  return { tenantId: LEGACY_DEFAULT_TENANT_ID, metaAccessToken: shared.metaAccessToken, metaPhoneNumberId: shared.metaPhoneNumberId };
+  const sharedNumberMatched = Boolean(phoneNumberId && shared.metaPhoneNumberId && phoneNumberId === shared.metaPhoneNumberId);
+  return {
+    tenantId: sharedNumberMatched ? (META_SHARED_TENANT_ID || LEGACY_DEFAULT_TENANT_ID) : LEGACY_DEFAULT_TENANT_ID,
+    metaAccessToken: shared.metaAccessToken,
+    metaPhoneNumberId: shared.metaPhoneNumberId,
+  };
 }
 
 /**
@@ -130,6 +135,10 @@ export async function resolveTenantByEvolutionInstance(
         .eq('instance_name', instanceName)
         .maybeSingle();
       if (data) {
+        // After explicit Meta cutover, never ingest the old Evolution stream for this same number.
+        if (isMetaSharedTenant(data.tenant_id)) {
+          return { tenantId: '', unknownChannel: true };
+        }
         return {
           tenantId: data.tenant_id,
           provider: 'evolution',
@@ -260,6 +269,17 @@ export async function resolveCredentialsForTenant(
   sharedMeta: SharedMetaCredentials,
   sharedEvo: SharedEvolutionCredentials
 ): Promise<ResolvedTenant> {
+  // Explicit cutover takes precedence while retaining the Evolution row for rollback.
+  // Fail closed to Meta if credentials are misconfigured; never silently send via Evolution.
+  if (isMetaSharedTenant(tenantId)) {
+    return {
+      tenantId,
+      provider: 'meta',
+      metaAccessToken: sharedMeta.metaAccessToken,
+      metaPhoneNumberId: sharedMeta.metaPhoneNumberId,
+    };
+  }
+
   try {
     const db = getPlatformDb();
     
