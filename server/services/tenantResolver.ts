@@ -135,10 +135,11 @@ export async function resolveTenantByEvolutionInstance(
         .eq('instance_name', instanceName)
         .maybeSingle();
       if (data) {
-        // After explicit Meta cutover, never ingest the old Evolution stream for this same number.
-        if (isMetaSharedTenant(data.tenant_id)) {
-          return { tenantId: '', unknownChannel: true };
-        }
+        // A Meta-enabled tenant can keep its explicitly registered Evolution
+        // instance as an inbound fallback. Resolve by the exact instance row
+        // first; never fall back to another tenant when the instance is not
+        // registered. This is important during provider cutovers because an
+        // Evolution event may be the only copy that reaches the webhook.
         return {
           tenantId: data.tenant_id,
           provider: 'evolution',
