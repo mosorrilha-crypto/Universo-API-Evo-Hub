@@ -280,14 +280,33 @@ export const HISTORY_WINDOW_SIZE = 24;
 // reais em que a preferência de serviço apareceu bem antes da última mensagem.
 const ROUTER_HISTORY_WINDOW_SIZE = 8;
 
+const RECENT_HISTORY_MESSAGES_KEEP_FULL = 4;
+const OLD_HISTORY_MESSAGE_MAX_CHARS = 1_000;
+
+/**
+ * Preserva completas as quatro mensagens mais recentes. Mensagens anteriores
+ * excepcionalmente longas mantêm início e final, reduzindo transcrições/textos
+ * extensos sem descartar toda a referência histórica.
+ */
+function compactOlderHistoryMessage(text: string): string {
+  if (text.length <= OLD_HISTORY_MESSAGE_MAX_CHARS) return text;
+  const prefixChars = 700;
+  const suffixChars = 220;
+  return `${text.slice(0, prefixChars)} …[trecho antigo omitido]… ${text.slice(-suffixChars)}`;
+}
+
 function buildHistoryText(
   history?: { sender: 'lead' | 'agent'; text?: string }[],
   windowSize: number = HISTORY_WINDOW_SIZE
 ): string {
-  return (history || [])
-    .filter((m) => m.text)
-    .slice(-windowSize)
-    .map((m) => `${m.sender === 'lead' ? 'Cliente' : 'Atendente'}: ${m.text}`)
+  const messages = (history || []).filter((m) => m.text).slice(-windowSize);
+  const firstRecentIndex = Math.max(0, messages.length - RECENT_HISTORY_MESSAGES_KEEP_FULL);
+  return messages
+    .map((message, index) => {
+      const originalText = message.text || '';
+      const text = index < firstRecentIndex ? compactOlderHistoryMessage(originalText) : originalText;
+      return `${message.sender === 'lead' ? 'Cliente' : 'Atendente'}: ${text}`;
+    })
     .join('\n');
 }
 
@@ -2529,8 +2548,12 @@ export async function generateAutoReplyForText(
     // (nunca escritos pela própria IA), alimentados só depois de um
     // escalonamento resolvido via "Aprovar e enviar" no painel. Melhor
     // esforço: uma falha aqui nunca deve travar a resposta normal.
+    const approvedExampleQuery = [
+      text,
+      ...(history || []).filter((message) => message.sender === 'lead').slice(-4).map((message) => message.text || ''),
+    ].filter(Boolean).join('\n');
     const approvedExamplesContext = await listRecentApprovedReplyExamples(tenantId)
-      .then(formatApprovedReplyExamplesForPrompt)
+      .then((examples) => formatApprovedReplyExamplesForPrompt(examples, approvedExampleQuery))
       .catch(() => '');
     const combinedExtraContext = [extraContext, operatorGuidanceContext, approvedExamplesContext].filter(Boolean).join('\n');
     // Única fonte de horário de funcionamento que o agente consulta, pra
