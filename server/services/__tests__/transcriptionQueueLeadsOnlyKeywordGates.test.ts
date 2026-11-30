@@ -23,6 +23,7 @@ vi.mock('../conversationStore', async (importOriginal) => {
     ...actual,
     getConversation,
     updateMessageText: vi.fn(async () => {}),
+    updateMessageMediaStatus: vi.fn(async () => {}),
     attachCatalogClickIfMatched: vi.fn(async () => {}),
     shouldBlockForAdsOnlyMode: vi.fn(async () => false),
     markGeoRestricted: vi.fn(async () => {}),

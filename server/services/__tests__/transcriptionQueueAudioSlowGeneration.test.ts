@@ -30,6 +30,7 @@ vi.mock('../conversationStore', async (importOriginal) => {
     ...actual,
     getConversation,
     updateMessageText: vi.fn(async () => {}),
+    updateMessageMediaStatus: vi.fn(async () => {}),
     attachCatalogClickIfMatched: vi.fn(async () => {}),
     shouldBlockForAdsOnlyMode: vi.fn(async () => false),
     markGeoRestricted: vi.fn(async () => {}),
@@ -176,5 +177,29 @@ describe('processJob — absorve áudio tardio mesmo quando a geração da 1ª r
 
     await vi.advanceTimersByTimeAsync(15_000);
     expect(generateAutoReplyForText).toHaveBeenCalledTimes(2);
+  });
+});
+
+// TASK-0471: o mesmo gate do texto protege o ciclo de áudio.
+describe('Áudio respeita intervenção humana', () => {
+  it('não inicia geração enquanto o operador está ativo', async () => {
+    getConversation.mockResolvedValue({ phone: PHONE, messages: [{ id: 'operator', sender: 'agent', sentBy: 'operator', timestamp: new Date().toISOString() }] } as any);
+    await processJob(makeAudioJob('audio-held') as any, { getAi: () => ({} as any) });
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(generateAutoReplyForText).not.toHaveBeenCalled();
+    expect(sendBubbles).not.toHaveBeenCalled();
+  });
+  it('descarta a resposta quando o operador intervém durante a geração', async () => {
+    const initial = { phone: PHONE, messages: [], updatedAt: 'x', unreadCount: 0 };
+    getConversation.mockResolvedValue(initial as any);
+    let finish: ((value: ReturnType<typeof draftResult>) => void) | undefined;
+    generateAutoReplyForText.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await processJob(makeAudioJob('audio-interrupted') as any, { getAi: () => ({} as any) });
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(finish).toBeTypeOf('function');
+    getConversation.mockResolvedValue({ ...initial, messages: [{ id: 'operator-new', sender: 'agent', sentBy: 'operator', timestamp: new Date().toISOString() }] } as any);
+    finish!(draftResult(['Resposta antiga']));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sendBubbles).not.toHaveBeenCalled();
   });
 });

@@ -30,7 +30,9 @@ vi.mock('../conversationStore', () => ({
   getConversationCtwaClid,
   recordOutgoingMessage: vi.fn(async () => ({}) as any),
 }));
-vi.mock('../knowledgeBaseStore', () => ({
+vi.mock('../knowledgeBaseStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../knowledgeBaseStore')>();
+  return { ...actual,
   getKnowledgeBase: vi.fn(async () => null),
   getRuntimeKnowledgeBase: vi.fn(async () => ({ knowledgeBase: null, source: 'published_documents' as const })),
   resolveProductPrice: vi.fn(),
@@ -39,7 +41,8 @@ vi.mock('../knowledgeBaseStore', () => ({
   resolveProductAmountByName: vi.fn(() => undefined),
   isNonBookableProduct: vi.fn(() => false),
   findProductDurationMinutes: vi.fn(() => undefined),
-}));
+ };
+});
 vi.mock('../metaCapiService', () => ({ fireMetaCapiEventForTenant }));
 
 const { generateAutoReplyForText } = await import('../autoReply');

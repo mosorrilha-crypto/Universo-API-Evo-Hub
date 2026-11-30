@@ -25,7 +25,7 @@ async function receive(kind: string, fromMe: boolean, messageTimestamp?: number)
   } } } as any;
   const res = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() };
   await route!.route.stack[0].handle(req, res as any, vi.fn());
-  expect(res.status).toHaveBeenCalledWith(200);
+  await vi.waitFor(() => expect(res.status).toHaveBeenCalledWith(200));
   return db.__tables.messages[0];
 }
 

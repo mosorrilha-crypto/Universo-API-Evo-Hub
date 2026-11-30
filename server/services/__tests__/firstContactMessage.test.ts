@@ -263,3 +263,21 @@ describe('sendFirstContactMessage', () => {
     expect(recordOutgoingMessage).not.toHaveBeenCalled();
   });
 });
+
+describe('Primeiro contato interrompido pelo operador', () => {
+  it('não repete nem avança blocos após interrupção', async () => {
+    const { AutoReplyInterruptedError } = await import('../autoReplyInterruption');
+    const kb = { firstContactBlocks: [{ type: 'text', text: 'Primeiro' }, { type: 'text', text: 'Segundo' }] } as AgentKnowledgeBase;
+    const guard = async () => { if (sendEvolutionTextMessage.mock.calls.length) throw new AutoReplyInterruptedError('operator_intervened'); };
+    await expect(sendFirstContactMessage('tenant-a', '123', kb, { provider: 'evolution', evolutionInstanceName: 'i' } as MediaSendConfig, guard)).rejects.toBeInstanceOf(AutoReplyInterruptedError);
+    expect(sendEvolutionTextMessage).toHaveBeenCalledTimes(1);
+  });
+  it('revalida após upload e não entrega mídia se o operador assumir', async () => {
+    const { AutoReplyInterruptedError } = await import('../autoReplyInterruption');
+    const kb = { firstContactBlocks: [{ type: 'image', imageBase64: 'aGVsbG8=' }] } as AgentKnowledgeBase;
+    let uploaded = false;
+    uploadWhatsAppMedia.mockImplementationOnce(async () => { uploaded = true; return 'media'; });
+    await expect(sendFirstContactMessage('tenant-a', '123', kb, { phoneNumberId: 'p', accessToken: 't' } as MediaSendConfig, async () => { if (uploaded) throw new AutoReplyInterruptedError('operator_active'); })).rejects.toBeInstanceOf(AutoReplyInterruptedError);
+    expect(sendWhatsAppMediaMessage).not.toHaveBeenCalled();
+  });
+});

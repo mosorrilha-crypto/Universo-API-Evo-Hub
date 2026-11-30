@@ -194,7 +194,7 @@ export async function recordAgentTurnTrace(input: RecordAgentTurnTraceInput): Pr
 }
 
 export type ReviewStatus = 'blocked' | 'approved' | 'approved_with_correction';
-export type FinalSendStatus = 'sent' | 'not_sent_blocked' | 'not_sent_calendar_error' | 'send_failed';
+export type FinalSendStatus = 'sent' | 'not_sent_blocked' | 'not_sent_calendar_error' | 'send_failed' | 'interrupted';
 
 export interface UpdateAgentTurnTraceOutcomeInput {
   tenantId: string;

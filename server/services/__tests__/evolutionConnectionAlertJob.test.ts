@@ -49,7 +49,7 @@ async function seedCredential(overrides: Partial<{ lastState: string | null; dis
 }
 
 function mockConnectionState(state: string) {
-  fetchMock.mockResolvedValue({ ok: true, json: async () => ({ instance: { state } }) });
+  fetchMock.mockResolvedValue({ ok: true, json: async () => ({ instance: { state }, enabled: true, url: 'https://universo.example/api/webhooks/evolution', events: ['MESSAGES_UPSERT'], webhookByEvents: false }) });
 }
 
 beforeEach(() => {
@@ -68,7 +68,7 @@ describe('evolutionConnectionAlertJob', () => {
     await seedCredential({ lastState: 'open' });
     mockConnectionState('close');
 
-    await checkEvolutionConnectionsAndAlert({ metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
+    await checkEvolutionConnectionsAndAlert({ publicBaseUrl: 'https://universo.example',  metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
 
     expect(sendWhatsAppTemplateMessage).not.toHaveBeenCalled();
     const { data } = await getDb().from('tenant_evolution_credentials').select('disconnected_since').eq('tenant_id', TENANT_A).maybeSingle();
@@ -80,7 +80,7 @@ describe('evolutionConnectionAlertJob', () => {
     await seedCredential({ lastState: 'close', disconnectedSince: minutesAgo(10) }); // > 5min padrão
     mockConnectionState('close');
 
-    await checkEvolutionConnectionsAndAlert({ metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
+    await checkEvolutionConnectionsAndAlert({ publicBaseUrl: 'https://universo.example',  metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
 
     expect(sendPushToTenant).toHaveBeenCalledTimes(1);
     expect(sendWhatsAppTemplateMessage).toHaveBeenCalledWith('pnid', 'tok', '5567998038466', 'whatsapp_desconectado_alerta', 'pt_BR', ['Monique', '10']);
@@ -94,7 +94,7 @@ describe('evolutionConnectionAlertJob', () => {
     await seedCredential({ lastState: 'close', disconnectedSince: minutesAgo(2) }); // < 5min padrão
     mockConnectionState('close');
 
-    await checkEvolutionConnectionsAndAlert({ metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
+    await checkEvolutionConnectionsAndAlert({ publicBaseUrl: 'https://universo.example',  metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
 
     expect(sendWhatsAppTemplateMessage).not.toHaveBeenCalled();
   });
@@ -104,8 +104,8 @@ describe('evolutionConnectionAlertJob', () => {
     await seedCredential({ lastState: 'close', disconnectedSince: minutesAgo(10) });
     mockConnectionState('close');
 
-    await checkEvolutionConnectionsAndAlert({ metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
-    await checkEvolutionConnectionsAndAlert({ metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
+    await checkEvolutionConnectionsAndAlert({ publicBaseUrl: 'https://universo.example',  metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
+    await checkEvolutionConnectionsAndAlert({ publicBaseUrl: 'https://universo.example',  metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
 
     expect(sendWhatsAppTemplateMessage).toHaveBeenCalledTimes(1);
   });
@@ -115,7 +115,7 @@ describe('evolutionConnectionAlertJob', () => {
     await seedCredential({ lastState: 'close', disconnectedSince: minutesAgo(10), alertSentAt: minutesAgo(9) });
     mockConnectionState('open');
 
-    await checkEvolutionConnectionsAndAlert({ metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
+    await checkEvolutionConnectionsAndAlert({ publicBaseUrl: 'https://universo.example',  metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
 
     const { data } = await getDb().from('tenant_evolution_credentials').select('disconnected_since, disconnected_alert_sent_at, last_connection_state').eq('tenant_id', TENANT_A).maybeSingle();
     expect(data?.disconnected_since).toBeNull();
@@ -129,7 +129,7 @@ describe('evolutionConnectionAlertJob', () => {
     await seedCredential({ lastState: 'close', disconnectedSince: minutesAgo(10) });
     mockConnectionState('close');
 
-    await checkEvolutionConnectionsAndAlert({ metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
+    await checkEvolutionConnectionsAndAlert({ publicBaseUrl: 'https://universo.example',  metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
 
     expect(sendPushToTenant).toHaveBeenCalledTimes(1);
     expect(sendWhatsAppTemplateMessage).not.toHaveBeenCalled();
@@ -140,7 +140,7 @@ describe('evolutionConnectionAlertJob', () => {
     await seedCredential({ lastState: 'close', disconnectedSince: minutesAgo(10) });
     mockConnectionState('close');
 
-    await expect(checkEvolutionConnectionsAndAlert({ metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' })).resolves.not.toThrow();
+    await expect(checkEvolutionConnectionsAndAlert({ publicBaseUrl: 'https://universo.example',  metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' })).resolves.not.toThrow();
     expect(sendPushToTenant).toHaveBeenCalledTimes(1);
     expect(sendWhatsAppTemplateMessage).not.toHaveBeenCalled();
   });
@@ -150,7 +150,7 @@ describe('evolutionConnectionAlertJob', () => {
     await seedCredential({ lastState: 'open' });
     fetchMock.mockRejectedValue(new Error('timeout'));
 
-    await expect(checkEvolutionConnectionsAndAlert({ metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' })).resolves.not.toThrow();
+    await expect(checkEvolutionConnectionsAndAlert({ publicBaseUrl: 'https://universo.example',  metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' })).resolves.not.toThrow();
     expect(sendWhatsAppTemplateMessage).not.toHaveBeenCalled();
     const { data } = await getDb().from('tenant_evolution_credentials').select('disconnected_since').eq('tenant_id', TENANT_A).maybeSingle();
     expect(data?.disconnected_since).toBe(NOW.toISOString());
@@ -161,11 +161,11 @@ describe('evolutionConnectionAlertJob', () => {
     if (failure === 'timeout') fetchMock.mockRejectedValue(new Error('timeout'));
     else fetchMock.mockResolvedValue({ ok: false, status: Number(failure.slice(5)), json: async () => ({ error: 'indisponível' }) });
 
-    await checkEvolutionConnectionsAndAlert({ metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
+    await checkEvolutionConnectionsAndAlert({ publicBaseUrl: 'https://universo.example',  metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
     expect(sendPushToTenant).not.toHaveBeenCalled();
     vi.advanceTimersByTime(6 * 60 * 1000);
-    await checkEvolutionConnectionsAndAlert({ metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
-    await checkEvolutionConnectionsAndAlert({ metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
+    await checkEvolutionConnectionsAndAlert({ publicBaseUrl: 'https://universo.example',  metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
+    await checkEvolutionConnectionsAndAlert({ publicBaseUrl: 'https://universo.example',  metaAccessToken: 'tok', metaPhoneNumberId: 'pnid' });
     expect(sendPushToTenant).toHaveBeenCalledTimes(1);
     expect(sendPushToTenant).toHaveBeenCalledWith(TENANT_A, expect.objectContaining({ title: '🔌 Evolution API indisponível' }));
     expect(sendWhatsAppTemplateMessage).toHaveBeenCalledTimes(1);
@@ -173,7 +173,7 @@ describe('evolutionConnectionAlertJob', () => {
     expect(down?.last_connection_state).toBe('api_unavailable');
 
     mockConnectionState('open');
-    await checkEvolutionConnectionsAndAlert();
+    await checkEvolutionConnectionsAndAlert({ publicBaseUrl: 'https://universo.example' });
     const { data: recovered } = await getDb().from('tenant_evolution_credentials').select('*').eq('tenant_id', TENANT_A).maybeSingle();
     expect(recovered?.last_connection_state).toBe('open');
     expect(recovered?.disconnected_since).toBeNull();

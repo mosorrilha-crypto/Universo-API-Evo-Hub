@@ -1,3 +1,4 @@
+import { AutoReplyInterruptedError, createAutoReplyInterruptionGuard } from '../services/autoReplyInterruption';
 import { isOperatorActivelyEngaged } from '../services/operatorEngagement';
 import crypto from 'crypto';
 import { Router } from 'express';
@@ -106,6 +107,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
       // Exclui as mensagens que acabaram de ser agrupadas pelo buffer (já
       // registradas individualmente antes do flush) — o resto é histórico real.
       const conversation = await getConversation(tenantId, phone);
+      const beforeAutomaticSend = createAutoReplyInterruptionGuard(tenantId, phone, conversation);
       // Conversas que o operador iniciou manualmente (por exemplo, com um
       // fornecedor, parceiro ou contato pessoal) não são leads até que o
       // operador as marque explicitamente como lead de anúncio. Sem este
@@ -249,7 +251,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
         // início da função). Tenant sem nada configurado em
         // firstContactMessage mantém o comportamento de sempre.
         if (history?.length === 0 && hasFirstContactMessage(kb)) {
-          await sendFirstContactMessage(tenantId, phone, kb!, mediaConfig);
+          await sendFirstContactMessage(tenantId, phone, kb!, mediaConfig, beforeAutomaticSend);
           emitAiReplyStatus(tenantId, phone, 'template_sent');
           return;
         }
@@ -290,6 +292,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
             await markSpecialistInvoked(tenantId, phone);
           }
         }
+        await beforeAutomaticSend();
         if (!result) {
           // Achado real em produção (issue #82, item 4; revisado depois de
           // uma auditoria de conversas reais): mesmo com retry
@@ -313,11 +316,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
         // por cima do que ele acabou de dizer ao vivo. Reconsulta a
         // conversa (snapshot fresco) e reaplica a mesma regra antes de
         // seguir pro envio — mesmo espírito silencioso do gate original
-        // (nenhuma escalação, só cede a vez).
-        if (isOperatorActivelyEngaged(await getConversation(tenantId, phone))) {
-          emitAiReplyStatus(tenantId, phone, 'skipped_operator_active');
-          return;
-        }
+        // (nenhuma escalação, só cede a vez); revalidado acima.
 
         // TASK-0411 (pedido real — tenant que usa o mesmo número de
         // WhatsApp pessoal e profissional): a IA decidiu deliberadamente,
@@ -430,6 +429,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
         // pergunta informativa), envia a versão corrigida — nunca o
         // rascunho original nesse caso.
         const bubblesToSend = safety.correctedBubbles ?? result.bubbles;
+        await beforeAutomaticSend();
         const calendarExecution = await executeApprovedCalendarActions(
           tenantId,
           phone,
@@ -466,25 +466,39 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
         // mesmo sem relação com a mídia) deixava o cliente com uma foto/
         // vídeo solto, sem nenhum texto explicando ou respondendo o que ele
         // realmente perguntou.
-        if (result.deferredMediaAction) {
-          const mediaExecution = await executeApprovedMediaAction(tenantId, phone, mediaConfig, result.deferredMediaAction);
-          if (!mediaExecution.sent) {
-            console.warn(`⚠️ [Mídia pós-revisão] tenant=${tenantId} falha ao enviar ${result.deferredMediaAction.kind} de "${result.deferredMediaAction.mediaName}" pra ${phone}: ${mediaExecution.error || 'motivo desconhecido'}`);
-          }
-        }
-        // TASK-0444: ids gerados aqui (em vez de deixar recordOutgoingMessage
-        // gerar o dela mesma) só pra poder correlacionar, no trace do agente,
-        // quais mensagens de saída de verdade vieram desta decisão — nunca
-        // usados pra nenhuma outra lógica de envio.
         const sentMessageIds: string[] = [];
+        let mediaMayHaveBeenSent = false;
         try {
+          await beforeAutomaticSend();
+          if (result.deferredMediaAction) {
+            mediaMayHaveBeenSent = true; // conservador: uma falha de gravação pode ocorrer após entrega real
+            const mediaExecution = await executeApprovedMediaAction(tenantId, phone, mediaConfig, result.deferredMediaAction, beforeAutomaticSend);
+            if (!mediaExecution.sent) {
+              console.warn(`⚠️ [Mídia pós-revisão] tenant=${tenantId} falha ao enviar ${result.deferredMediaAction.kind} de "${result.deferredMediaAction.mediaName}" pra ${phone}: ${mediaExecution.error || 'motivo desconhecido'}`);
+            }
+          }
+          // TASK-0444: ids gerados aqui (em vez de deixar recordOutgoingMessage
+          // gerar o dela mesma) só pra poder correlacionar, no trace do agente,
+          // quais mensagens de saída de verdade vieram desta decisão — nunca
+          // usados pra nenhuma outra lógica de envio.
           await sendBubbles(channel, phone, bubblesToSend, async (bubbleText) => {
             const outgoingId = `wa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
             await recordOutgoingMessage(tenantId, phone, { type: 'text', text: bubbleText, timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }, 'ai', undefined, undefined, outgoingId);
             sentMessageIds.push(outgoingId);
             console.log(`🤖 [Resposta Automática] tenant=${tenantId} Enviado pra ${phone}: ${redactMessageForLog(bubbleText)} (agente: ${result.agent})`);
-          }, messageId, result.phase, result.routerElapsedMs, result.quickReplyOptions);
+          }, messageId, result.phase, result.routerElapsedMs, result.quickReplyOptions, beforeAutomaticSend);
         } catch (sendError: any) {
+          if (sendError instanceof AutoReplyInterruptedError) {
+            if (calendarExecution.action) {
+              const detail = sendError.sentBubbles || mediaMayHaveBeenSent
+                ? 'Entrega parcial: ações de agenda preservadas para revisão do operador.'
+                : await compensateApprovedCalendarExecution(tenantId, phone, calendarExecution);
+              await logEscalation(tenantId, phone, contactName, `Resposta interrompida por intervenção/pausa após ação de agenda. ${detail}`, text);
+            }
+            if (messageId) await updateAgentTurnTraceOutcome({ tenantId, messageId, finalSendStatus: 'interrupted', outputMessageIds: sentMessageIds });
+            emitAiReplyStatus(tenantId, phone, 'skipped_operator_active');
+            return;
+          }
           let compensation = 'Não foi possível iniciar a compensação automática.';
           try {
             compensation = await compensateApprovedCalendarExecution(tenantId, phone, calendarExecution);
@@ -583,6 +597,11 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
         });
         emitAiReplyStatus(tenantId, phone, 'sent');
       } catch (err: any) {
+        if (err instanceof AutoReplyInterruptedError) {
+          emitAiReplyStatus(tenantId, phone, 'skipped_operator_active');
+          if (messageId) await updateAgentTurnTraceOutcome({ tenantId, messageId, finalSendStatus: 'interrupted' });
+          return;
+        }
         emitAiReplyStatus(tenantId, phone, 'delivery_failed');
         if (isGeoRestrictedError(err)) {
           await markGeoRestricted(tenantId, phone, err.message);

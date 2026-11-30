@@ -54,7 +54,10 @@ const findProductMatch = vi.fn((kb: { products: { name: string }[] } | null, nam
 // os .mockResolvedValueOnce(...) espalhados pelo arquivo continuam valendo
 // sem precisar duplicar em cada caso.
 const getRuntimeKnowledgeBase = vi.fn(async () => ({ knowledgeBase: await getKnowledgeBase(), source: 'published_documents' as const }));
-vi.mock('../knowledgeBaseStore', () => ({ getRuntimeKnowledgeBase, resolveProductPriceAmount: vi.fn(() => 0), isNonBookableProduct: vi.fn(() => false), findProductDurationMinutes: vi.fn(() => undefined), findProductMatch }));
+vi.mock('../knowledgeBaseStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../knowledgeBaseStore')>();
+  return { ...actual, getRuntimeKnowledgeBase, resolveProductPriceAmount: vi.fn(() => 0), isNonBookableProduct: vi.fn(() => false), findProductDurationMinutes: vi.fn(() => undefined), findProductMatch  };
+});
 vi.mock('../appointmentStore', () => ({
   getAppointmentForPhone,
   setAppointmentForPhone: vi.fn(async () => undefined),
@@ -132,7 +135,7 @@ describe('generateAutoReplyForText — camadas do prompt (Etapa 3)', () => {
     // pedido explícito: nenhuma regra de negócio editável deveria depender
     // de deploy pra mudar).
     expect(systemInstruction).toContain('REGRAS DE ESTILO');
-    expect(systemInstruction).toContain('Nunca finja escassez');
+    expect(systemInstruction).toContain('Nunca invente escassez');
 
     // Achado de eficiência (mesmo dia): a Camada 3 (KB do tenant) passou a
     // entrar no texto CACHEADO junto com a Camada 1, em vez de ir solta em
@@ -171,7 +174,7 @@ describe('generateAutoReplyForText — camadas do prompt (Etapa 3)', () => {
 
     const systemInstruction: string = calls[1].config.systemInstruction;
     expect(systemInstruction).toContain(customGlobalLayer);
-    expect(systemInstruction).not.toContain('Nunca finja escassez'); // texto do DEFAULT_GLOBAL_LAYER não deveria aparecer junto
+    expect(systemInstruction).not.toContain('Nunca invente escassez'); // texto do DEFAULT_GLOBAL_LAYER não deveria aparecer junto
   });
 
   it('cai no texto padrão (DEFAULT_GLOBAL_LAYER) se a busca do override falhar (nunca derruba a resposta por causa disso)', async () => {
@@ -182,7 +185,7 @@ describe('generateAutoReplyForText — camadas do prompt (Etapa 3)', () => {
 
     expect(result).not.toBeNull();
     const systemInstruction: string = calls[1].config.systemInstruction;
-    expect(systemInstruction).toContain('Nunca finja escassez');
+    expect(systemInstruction).toContain('Nunca invente escassez');
   });
 
   it('parâmetro segment não afeta mais o conteúdo do systemInstruction (Camada 2 removida) — mesmo texto pra "generic" e pra qualquer outro valor', async () => {
@@ -273,31 +276,31 @@ describe('generateAutoReplyForText — camadas do prompt (Etapa 3)', () => {
     const { ai, calls } = makeFakeAi();
     await generateAutoReplyForText('tenant-a', ai, 'oi', undefined, undefined, undefined);
     const systemInstruction: string = calls[1].config.systemInstruction;
-    expect(systemInstruction).toContain('NUNCA INVENTE CIDADE, BAIRRO OU QUALQUER DESCRIÇÃO DO LUGAR');
-    expect(systemInstruction).toContain('Coordenadas geográficas não são um dado que você consegue ler/traduzir pra nome de lugar com precisão');
+    expect(systemInstruction).toContain('Nunca infira cidade, bairro ou endereço');
+    expect(systemInstruction).toContain('Use somente endereço explícito no contexto');
   });
 
   it('reforça a regra anti-repetição de pergunta já respondida (achado real em produção: agente perguntava "cejas, pestañas o labios?" de novo logo depois do cliente responder "Las cejas")', async () => {
     const { ai, calls } = makeFakeAi();
     await generateAutoReplyForText('tenant-a', ai, 'oi', undefined, undefined, undefined);
     const systemInstruction: string = calls[1].config.systemInstruction;
-    expect(systemInstruction).toContain('nunca repita uma pergunta/informação que o cliente já respondeu');
-    expect(systemInstruction).toContain('UM ÚNICO pensamento contínuo');
+    expect(systemInstruction).toContain('Não repita perguntas já respondidas');
+    expect(systemInstruction).toContain('Cada resposta deve concluir UMA intenção do cliente');
   });
 
   it('reforça a regra anti-repetição do que o PRÓPRIO agente já disse (achado real em produção: mesma conversa da claudia🥰 — "voy a pasar tu caso a Monique... ¿sí?" repetido quase palavra por palavra 2x em 23s, e o pedido de foto repetido 3x)', async () => {
     const { ai, calls } = makeFakeAi();
     await generateAutoReplyForText('tenant-a', ai, 'oi', undefined, undefined, undefined);
     const systemInstruction: string = calls[1].config.systemInstruction;
-    expect(systemInstruction).toContain('nunca repita algo que VOCÊ MESMO já disse antes nesta conversa');
+    expect(systemInstruction).toContain('reconheça e continue sem repetir pergunta, pedido ou explicação');
   });
 
   it('reforça a regra anti-alucinação de nome do cliente (achado real em produção: agente chamou uma lead de "Maricela" sem esse nome existir em nenhum lugar do contexto — nem no campo "Nome do cliente" nem gravado no banco)', async () => {
     const { ai, calls } = makeFakeAi();
     await generateAutoReplyForText('tenant-a', ai, 'oi', undefined, undefined, undefined);
     const systemInstruction: string = calls[1].config.systemInstruction;
-    expect(systemInstruction).toContain('nome do cliente');
-    expect(systemInstruction).toContain('Nunca chame o cliente por um nome que não apareceu');
+    expect(systemInstruction).toContain('Nome do cliente');
+    expect(systemInstruction).toContain('só use nome fornecido no campo');
   });
 
   it('proíbe abrir com frases de efeito ("qué gusto...") em vez de responder a dúvida direto (achado real em produção: praticamente toda primeira mensagem abria com "qué gusto en saludarte/leerte" ou "con gusto te ayudo" antes de responder)', async () => {
@@ -347,15 +350,15 @@ describe('generateAutoReplyForText — camadas do prompt (Etapa 3)', () => {
     const { ai, calls } = makeFakeAi();
     await generateAutoReplyForText('tenant-a', ai, 'oi', undefined, undefined, undefined);
     const systemInstruction: string = calls[1].config.systemInstruction;
-    expect(systemInstruction).toContain('Nunca diga que está mandando, anexando, ou que "aí vai"/"te mostro" uma foto ou vídeo');
-    expect(systemInstruction).toContain('a menos que a seção "Ações reais já executadas nesta mensagem" confirme explicitamente');
+    expect(systemInstruction).toContain('só diga que enviou foto/vídeo se');
+    expect(systemInstruction).toContain('confirmar que o envio foi concluído neste turno');
   });
 
   it('proíbe inventar desculpa/equipe/"central" que vai mandar a mídia depois (achado real em produção — 2ª rodada: bloqueada a promessa direta, o agente passou a inventar "ya le dejé dicho a los muchachos para que te lo manden al WhatsApp", uma promessa fictícia igualmente vazia)', async () => {
     const { ai, calls } = makeFakeAi();
     await generateAutoReplyForText('tenant-a', ai, 'oi', undefined, undefined, undefined);
     const systemInstruction: string = calls[1].config.systemInstruction;
-    expect(systemInstruction).toContain('nunca invente desculpa, explicação interna, equipe/pessoa/"central" que cuida disso, nem prometa que alguém vai mandar depois');
+    expect(systemInstruction).toContain('Não prometa envio futuro nem invente justificativas');
     expect(systemInstruction).not.toContain('mencione o recurso visual só se um humano puder providenciar depois');
   });
 });
@@ -414,7 +417,7 @@ describe('generateAutoReplyForText — cache de contexto da Camada 1+2 (geminiSy
     expect(result).not.toBeNull();
     const specialistCall = calls[1];
     expect(specialistCall.config.cachedContent).toBeUndefined();
-    expect(specialistCall.config.systemInstruction).toContain('Nunca finja escassez');
+    expect(specialistCall.config.systemInstruction).toContain('Nunca invente escassez');
   });
 
   it('cache criado com sucesso mas a chamada com cachedContent falha (ex: cache expirou entre criar e usar) — tenta de novo sem cache antes de desistir, resposta ao cliente não é afetada', async () => {
@@ -442,7 +445,7 @@ describe('generateAutoReplyForText — cache de contexto da Camada 1+2 (geminiSy
     expect(cachedAttempts).toBe(3);
     const lastCall = calls[calls.length - 1];
     expect(lastCall.config.cachedContent).toBeUndefined();
-    expect(lastCall.config.systemInstruction).toContain('Nunca finja escassez');
+    expect(lastCall.config.systemInstruction).toContain('Nunca invente escassez');
   }, 10000);
 });
 
@@ -764,8 +767,8 @@ describe('generateAutoReplyForText — ferramenta de envio de foto (Epic 4.5.2)'
 
     const specialistCall = calls.find((c) => !c.contents[0].text.includes('Classifique a intenção principal'));
     const systemInstruction: string = specialistCall.config.systemInstruction;
-    expect(systemInstruction).toContain('NUNCA peça nome e dia/horário na mesma pergunta');
-    expect(systemInstruction).toContain('diga o preço junto com o que a cliente ganha de verdade com o resultado');
+    expect(systemInstruction).toContain('peça somente o nome; em outra resposta, pergunte dia/horário');
+    expect(systemInstruction).toContain('explique o benefício e o preço do serviço');
     expect(systemInstruction).not.toContain('colete os dados que faltam (nome, dia/horário desejado)');
   });
 
