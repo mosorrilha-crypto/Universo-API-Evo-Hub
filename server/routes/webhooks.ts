@@ -661,6 +661,8 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
           ? await resolveTenantByInstagramAccountId(msg.instagramAccountId)
           : await resolveTenantByPhoneNumberId(msg.phoneNumberId, { metaAccessToken, metaPhoneNumberId });
         if (resolvedTenant.unknownChannel) {
+          // O evento Evolution fica sem dedupe persistente durante a virada, permitindo replay se houver rollback.
+          if (msg.provider === 'evolution') await unmarkProcessed(dedupeKey);
           // Canal não identificado (Bloco 2.B, revisão de segurança 06/08/2026):
           // nunca gravar em tenant nenhum quando não dá pra provar de quem é a
           // mensagem — evita repetir o vazamento cross-tenant que existia
