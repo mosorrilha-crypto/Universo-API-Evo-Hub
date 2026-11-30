@@ -10,7 +10,7 @@ import { recordOperatorImpersonationEvent } from '../services/operatorImpersonat
 import { setEvolutionWebhook } from '../services/evolutionSend';
 import { getGlobalPromptLayerRow, setGlobalPromptLayer } from '../services/globalPromptStore';
 import { getRuntimeKnowledgeBaseForPlatform } from '../services/knowledgeBaseStore';
-import { LEGACY_DEFAULT_TENANT_ID } from '../services/tenantContext';
+import { isMetaSharedTenant, LEGACY_DEFAULT_TENANT_ID, META_SHARED_TENANT_ID } from '../services/tenantContext';
 import {
   changeTenantSubscription,
   createTenantFeatureOverride,
@@ -103,9 +103,10 @@ export function createAdminRouter({ authenticateToken, supabase, jwtSecret, isPr
         db().from('tenant_evolution_credentials').select('tenant_id, last_connection_state').in('tenant_id', tenantIds),
       ]);
       (metaCreds || []).forEach((c: any) => { if (c.phone_number_id) connectedIds.add(c.tenant_id); });
-      (evoCreds || []).forEach((c: any) => { if (c.last_connection_state === 'open') connectedIds.add(c.tenant_id); });
-      if (sharedMetaPhoneNumberId && tenantIds.includes(LEGACY_DEFAULT_TENANT_ID)) {
-        connectedIds.add(LEGACY_DEFAULT_TENANT_ID);
+      (evoCreds || []).forEach((c: any) => { if (c.last_connection_state === 'open' && !isMetaSharedTenant(c.tenant_id)) connectedIds.add(c.tenant_id); });
+      if (sharedMetaPhoneNumberId) {
+        const sharedMetaTenantId = META_SHARED_TENANT_ID || LEGACY_DEFAULT_TENANT_ID;
+        if (tenantIds.includes(sharedMetaTenantId)) connectedIds.add(sharedMetaTenantId);
       }
     }
 
@@ -733,10 +734,11 @@ export function createAdminRouter({ authenticateToken, supabase, jwtSecret, isPr
   }
 
   router.post('/api/admin/tenants/:id/evolution-instance', authenticateToken, requireRole('admin'), asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const tenantId = resolveEvolutionTenantId(req);
+    if (isMetaSharedTenant(tenantId)) return res.status(409).json({ error: 'Este tenant está usando Meta Cloud API. Remova META_SHARED_TENANT_ID para reativar a Evolution.' });
     if (!evolutionApiUrl || !evolutionApiKey) {
       return res.status(503).json({ error: 'EVOLUTION_API_URL/EVOLUTION_API_KEY não configurados neste servidor — não é possível provisionar instância nova.' });
     }
-    const tenantId = resolveEvolutionTenantId(req);
     let phoneNumber: string | undefined;
     try {
       phoneNumber = normalizePairingPhoneNumber(req.body?.number);
@@ -799,6 +801,7 @@ export function createAdminRouter({ authenticateToken, supabase, jwtSecret, isPr
   // onboarding depois desse tempo.
   router.get('/api/admin/tenants/:id/evolution-instance/qrcode', authenticateToken, requireRole('admin'), asyncHandler(async (req: AuthenticatedRequest, res) => {
     const tenantId = resolveEvolutionTenantId(req);
+    if (isMetaSharedTenant(tenantId)) return res.status(409).json({ error: 'Este tenant está usando Meta Cloud API. Remova META_SHARED_TENANT_ID para reativar a Evolution.' });
     let phoneNumber: string | undefined;
     try {
       phoneNumber = normalizePairingPhoneNumber(req.query?.number);
@@ -860,6 +863,7 @@ export function createAdminRouter({ authenticateToken, supabase, jwtSecret, isPr
    */
   router.get('/api/admin/tenants/:id/evolution-instance/available', authenticateToken, requireRole('admin'), asyncHandler(async (req: AuthenticatedRequest, res) => {
     const tenantId = resolveEvolutionTenantId(req);
+    if (isMetaSharedTenant(tenantId)) return res.json({ available: false, alreadyConnected: false, provider: 'meta' });
     const { data: evoCred, error: evoError } = await db()
       .from('tenant_evolution_credentials')
       .select('tenant_id')
@@ -883,10 +887,12 @@ export function createAdminRouter({ authenticateToken, supabase, jwtSecret, isPr
   // parar de mostrar o QR Code e exibir "conectado" sem precisar o operador
   // ficar recarregando a tela manualmente pra descobrir.
   router.get('/api/admin/tenants/:id/evolution-instance/status', authenticateToken, requireRole('admin'), asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const tenantId = resolveEvolutionTenantId(req);
+    if (isMetaSharedTenant(tenantId)) return res.status(409).json({ error: 'Este tenant está usando Meta Cloud API; status da Evolution não é aplicável.' });
     const { data: cred, error: credError } = await db()
       .from('tenant_evolution_credentials')
       .select('instance_name, api_url, api_key')
-      .eq('tenant_id', resolveEvolutionTenantId(req))
+      .eq('tenant_id', tenantId)
       .maybeSingle();
     if (credError) return res.status(500).json({ error: credError.message });
     if (!cred) return res.status(404).json({ error: 'Esse tenant ainda não tem instância Evolution criada.' });
