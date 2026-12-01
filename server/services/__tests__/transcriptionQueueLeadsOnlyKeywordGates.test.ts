@@ -22,6 +22,7 @@ vi.mock('../conversationStore', async (importOriginal) => {
   return {
     ...actual,
     getConversation,
+    getConversationSendState: getConversation,
     updateMessageText: vi.fn(async () => {}),
     updateMessageMediaStatus: vi.fn(async () => {}),
     attachCatalogClickIfMatched: vi.fn(async () => {}),
