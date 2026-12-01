@@ -66,7 +66,7 @@ describe('sendOperatorGuidedFollowUp — retomada guiada bloqueada pelo revisor'
     // Dentro da janela de 24h: getConversation mockado retorna uma mensagem recente do lead.
     const conversationStoreMock = await import('../conversationStore');
     (conversationStoreMock.getConversation as any).mockResolvedValue({
-      messages: [{ sender: 'lead', text: 'Eu só posso depois das 18:00', timestamp: new Date().toISOString() }],
+      messages: [{ id: 'wamid.test-inbound', sender: 'lead', text: 'Eu só posso depois das 18:00', timestamp: new Date().toISOString() }],
     });
 
     (reviewAutoReplyBeforeSend as any).mockResolvedValue({ approved: false, source: 'gemini-reviewer', severity: 'medium', reason: 'Exceção de horário não confirmada na base.' });
@@ -96,7 +96,7 @@ describe('sendOperatorGuidedFollowUp — retomada guiada bloqueada pelo revisor'
 
     const conversationStoreMock = await import('../conversationStore');
     (conversationStoreMock.getConversation as any).mockResolvedValue({
-      messages: [{ sender: 'lead', text: 'Eu só posso depois das 18:00', timestamp: new Date().toISOString() }],
+      messages: [{ id: 'wamid.test-inbound', sender: 'lead', text: 'Eu só posso depois das 18:00', timestamp: new Date().toISOString() }],
     });
     (reviewAutoReplyBeforeSend as any).mockResolvedValue({ approved: true, source: 'gemini-reviewer', severity: 'low', reason: 'ok' });
 
@@ -122,7 +122,7 @@ describe('sendOperatorGuidedFollowUp — retomada guiada bloqueada pelo revisor'
 
     const conversationStoreMock = await import('../conversationStore');
     (conversationStoreMock.getConversation as any).mockResolvedValue({
-      messages: [{ sender: 'lead', text: 'Eu só posso depois das 18:00', timestamp: new Date().toISOString() }],
+      messages: [{ id: 'wamid.test-inbound', sender: 'lead', text: 'Eu só posso depois das 18:00', timestamp: new Date().toISOString() }],
     });
 
     const ai = { models: { generateContent: vi.fn().mockRejectedValue(new Error('Gemini demorou mais de 20000ms — abortando.')) } } as any;
@@ -163,7 +163,7 @@ describe('sendOperatorGuidedFollowUp — retomada guiada bloqueada pelo revisor'
     const conversationStoreMock = await import('../conversationStore');
     (conversationStoreMock.getConversation as any).mockResolvedValue({
       messages: [
-        { sender: 'lead', text: 'Eu só posso depois das 18:00', timestamp: new Date(now - 60_000).toISOString() },
+        { id: 'wamid.test-inbound', sender: 'lead', text: 'Eu só posso depois das 18:00', timestamp: new Date(now - 60_000).toISOString() },
         { sender: 'agent', text: 'Vou verificar e te aviso', timestamp: new Date(now - 30_000).toISOString() },
       ],
     });
@@ -198,7 +198,7 @@ describe('sendOperatorGuidedFollowUp — preferência de reativação fora da ja
   async function seedEscalationOutsideWindow() {
     const conversationStoreMock = await import('../conversationStore');
     (conversationStoreMock.getConversation as any).mockResolvedValue({
-      messages: [{ sender: 'lead', text: 'oi', timestamp: new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString() }], // 30h atrás — fora da janela de 24h
+      messages: [{ id: 'wamid.test-inbound', sender: 'lead', text: 'oi', timestamp: new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString() }, { id: 'evolution-recent', sender: 'lead', text: 'oi', timestamp: new Date().toISOString() }], // 30h atrás — fora da janela de 24h
     });
     return logEscalation(TENANT_A, PHONE, 'Lucas', 'Cliente sumiu', 'oi', 'general');
   }
@@ -274,7 +274,7 @@ describe('sendOperatorGuidedFollowUp — canal Evolution (TASK-0400)', () => {
 
     const conversationStoreMock = await import('../conversationStore');
     (conversationStoreMock.getConversation as any).mockResolvedValue({
-      messages: [{ sender: 'lead', text: 'oi', timestamp: new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString() }], // 30h atrás
+      messages: [{ id: 'wamid.test-inbound', sender: 'lead', text: 'oi', timestamp: new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString() }], // 30h atrás
     });
     (reviewAutoReplyBeforeSend as any).mockResolvedValue({ approved: true, source: 'gemini-reviewer', severity: 'low', reason: 'ok' });
     const ai = { models: { generateContent: vi.fn().mockResolvedValue({ text: 'Oi! Ainda temos horário essa semana.' }) } } as any;
@@ -334,7 +334,7 @@ describe('sendOperatorGuidedFollowUp — canal Evolution (TASK-0400)', () => {
 
     const conversationStoreMock = await import('../conversationStore');
     (conversationStoreMock.getConversation as any).mockResolvedValue({
-      messages: [{ sender: 'lead', text: 'oi', timestamp: new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString() }],
+      messages: [{ id: 'wamid.test-inbound', sender: 'lead', text: 'oi', timestamp: new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString() }],
     });
     (reviewAutoReplyBeforeSend as any).mockResolvedValue({ approved: true, source: 'gemini-reviewer', severity: 'low', reason: 'ok' });
     const ai = { models: { generateContent: vi.fn().mockResolvedValue({ text: 'Oi! Ainda temos horário essa semana.' }) } } as any;
