@@ -1,4 +1,4 @@
-import { getConversation, type StoredConversation } from './conversationStore';
+import { getConversationSendState, type StoredConversation } from './conversationStore';
 import { isAgentPaused } from './agentStatus';
 import { isOperatorActivelyEngaged } from './operatorEngagement';
 
@@ -10,9 +10,9 @@ export class AutoReplyInterruptedError extends Error {
   }
 }
 export type BeforeAutomaticSend = () => Promise<void>;
-const lastOperator = (conversation?: StoredConversation | null) => [...(conversation?.messages || [])]
+const lastOperator = (conversation?: Pick<StoredConversation, 'messages'> | null) => [...(conversation?.messages || [])]
   .reverse().find(message => message.sender === 'agent' && message.sentBy === 'operator');
-const operatorMarker = (conversation?: StoredConversation | null) => {
+const operatorMarker = (conversation?: Pick<StoredConversation, 'messages'> | null) => {
   const message = lastOperator(conversation);
   return message ? `${message.id}:${message.timestamp}` : undefined;
 };
@@ -27,7 +27,7 @@ export function createAutoReplyInterruptionGuard(tenantId: string, phone: string
     if (interrupted) throw interrupted;
     let reason: AutoReplyInterruptedError['reason'] | undefined;
     if (await isAgentPaused(tenantId)) reason = 'paused';
-    const current = await getConversation(tenantId, phone);
+    const current = await getConversationSendState(tenantId, phone);
     if ((initial && !current) || current?.aiBlockedAt) reason = 'blocked';
     else if (operatorMarker(current) !== marker) reason = 'operator_intervened';
     else if (isOperatorActivelyEngaged(current)) reason = 'operator_active';
