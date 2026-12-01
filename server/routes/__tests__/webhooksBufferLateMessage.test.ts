@@ -31,7 +31,7 @@ vi.mock('../../services/autoReply', async (importOriginal) => {
 const getConversation = vi.fn();
 vi.mock('../../services/conversationStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../services/conversationStore')>();
-  return { ...actual, getConversation };
+  return { ...actual, getConversation, getConversationSendState: getConversation };
 });
 
 const reviewAutoReplyBeforeSend = vi.fn(async () => ({ approved: true, source: 'rules' as const, severity: 'low' as const, reason: 'ok' }));
