@@ -108,6 +108,12 @@ export function startTranscriptionWorker(deps: TranscriptionQueueDeps) {
 }
 
 async function processLoop(deps: TranscriptionQueueDeps) {
+  let idleDelayMs = 1000;
+  let nextCountAt = 0;
+  const waitForWork = async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, idleDelayMs));
+    idleDelayMs = Math.min(idleDelayMs * 2, 8000);
+  };
   // Fila no Postgres: jobs sobrevivem a restart e o RPC usa SKIP LOCKED para
   // impedir que duas instâncias do serviço transcrevam o mesmo áudio.
   for (;;) {
@@ -118,11 +124,12 @@ async function processLoop(deps: TranscriptionQueueDeps) {
       claimed = Array.isArray(data) ? data[0] : data;
     } catch (err) {
       console.warn('⚠️ [Fila de Transcrição] Não foi possível consultar fila persistente:', (err as Error).message);
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await waitForWork();
       continue;
     }
     if (!claimed) {
-      if (Date.now() % 10_000 < 1_100) {
+      if (Date.now() >= nextCountAt) {
+        nextCountAt = Date.now() + 30_000;
         try {
           const { count, error } = await getPlatformDb().from('transcription_jobs').select('id', { count: 'exact', head: true }).eq('status', 'pending');
           if (!error && count !== null && count !== undefined) pendingQueue = count;
@@ -130,9 +137,10 @@ async function processLoop(deps: TranscriptionQueueDeps) {
           console.warn('⚠️ [Fila de Transcrição] Falha ao atualizar a contagem pendente:', (err as Error).message);
         }
       }
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await waitForWork();
       continue;
     }
+    idleDelayMs = 1000;
     pendingQueue = Math.max(0, pendingQueue - 1);
 
     const message = claimed.payload as ParsedIncomingMessage;
