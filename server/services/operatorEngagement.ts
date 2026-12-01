@@ -14,7 +14,7 @@ import type { StoredConversation } from './conversationStore';
  * Extraída aqui pra poder ser chamada de novo, com um snapshot FRESCO da
  * conversa, bem antes do envio (ver TASK-0428 em triggerAutoReply).
  */
-export function isOperatorActivelyEngaged(conversation: StoredConversation | undefined): boolean {
+export function isOperatorActivelyEngaged(conversation: Pick<StoredConversation, 'messages' | 'operatorAiReleaseAt'> | undefined): boolean {
   const OPERATOR_ACTIVE_PAUSE_MS = 5 * 60 * 1000;
   const lastOperatorMessage = [...(conversation?.messages || [])]
     .reverse()
