@@ -905,6 +905,37 @@ export async function getConversation(tenantId: string, phone: string): Promise<
   return conv;
 }
 
+export async function getConversationSendState(
+  tenantId: string,
+  phone: string,
+): Promise<Pick<StoredConversation, 'aiBlockedAt' | 'operatorAiReleaseAt' | 'messages'> | undefined> {
+  const { data, error } = await getDb()
+    .from('conversations')
+    .select('ai_blocked_at, operator_ai_release_at, messages(id, created_at)')
+    .eq('tenant_id', tenantId)
+    .eq('phone', phone)
+    .eq('messages.sender', 'agent')
+    .eq('messages.sent_by', 'operator')
+    .order('created_at', { ascending: false, referencedTable: 'messages' })
+    .order('id', { ascending: false, referencedTable: 'messages' })
+    .limit(1, { referencedTable: 'messages' })
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) return undefined;
+
+  return {
+    aiBlockedAt: data.ai_blocked_at || undefined,
+    operatorAiReleaseAt: data.operator_ai_release_at || undefined,
+    messages: (data.messages || []).map((message) => ({
+      id: message.id,
+      timestamp: message.created_at,
+      sender: 'agent',
+      sentBy: 'operator',
+      type: 'text',
+    })),
+  };
+}
+
 const MESSAGE_PAGE_COLUMNS = 'id, sender, type, text, created_at, reply_to_message_id, forwarded_from_message_id, reactions, sent_by, operator_name';
 
 function toStoredMessages(rows: MessageRow[]): StoredMessage[] {
