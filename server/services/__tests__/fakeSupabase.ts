@@ -23,7 +23,8 @@ function matchesIlikePattern(value: string, pattern: string): boolean {
 }
 
 class FakeQueryBuilder {
-  private filters: Array<['eq' | 'ilike' | 'gte' | 'lt' | 'lte' | 'in', string, any]> = [];
+  private filters: Array<['eq' | 'ilike' | 'gte' | 'gt' | 'lt' | 'lte' | 'in', string, any]> = [];
+  private ordering: Array<{ column: string; ascending: boolean }> = [];
   private wantSelect = false;
   private maximumRows: number | null = null;
   private rowOffset = 0;
@@ -69,7 +70,15 @@ class FakeQueryBuilder {
     return this;
   }
 
-  order() {
+  gt(column: string, value: any) {
+    this.filters.push(['gt', column, value]);
+    return this;
+  }
+
+  order(column: string, options: { ascending?: boolean; referencedTable?: string; foreignTable?: string } = {}) {
+    if (!options.referencedTable && !options.foreignTable) {
+      this.ordering.push({ column, ascending: options.ascending ?? true });
+    }
     return this;
   }
 
@@ -93,6 +102,7 @@ class FakeQueryBuilder {
     return this.filters.every(([kind, column, value]) => {
       if (kind === 'ilike') return matchesIlikePattern(String(row[column] ?? ''), String(value ?? ''));
       if (kind === 'gte') return row[column] >= value;
+      if (kind === 'gt') return row[column] > value;
       if (kind === 'lt') return row[column] < value;
       if (kind === 'lte') return row[column] <= value;
       if (kind === 'in') return (value as any[]).includes(row[column]);
@@ -103,6 +113,18 @@ class FakeQueryBuilder {
   private run(): { data: Row[] | null; error: null } {
     if (this.op === 'select') {
       const matching = this.rows.filter((row) => this.matches(row));
+      matching.sort((a, b) => {
+        for (const { column, ascending } of this.ordering) {
+          const left = a[column];
+          const right = b[column];
+          if (left == null && right == null) continue;
+          if (left == null) return ascending ? 1 : -1;
+          if (right == null) return ascending ? -1 : 1;
+          if (left < right) return ascending ? -1 : 1;
+          if (left > right) return ascending ? 1 : -1;
+        }
+        return 0;
+      });
       return { data: this.maximumRows === null ? matching : matching.slice(this.rowOffset, this.rowOffset + this.maximumRows), error: null };
     }
     if (this.op === 'insert') {
