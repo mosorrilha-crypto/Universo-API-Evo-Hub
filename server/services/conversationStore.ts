@@ -988,33 +988,28 @@ export async function getConversationMessagesPage(
     .maybeSingle();
   if (!convRow) return { messages: [], hasMore: false };
 
-  // Ordena em memória (não no banco): a conversa já é buscada inteira por
-  // um índice único (tenant_id, conversation_id) — o volume por conversa
-  // aqui é pequeno o bastante (mensagens de WhatsApp, ritmo humano) pra isso
-  // não pesar, e evita depender de ORDER BY/operador ">" corretos num client
-  // Supabase (real ou fake de teste) que nem sempre garante a ordem sozinho.
-  const { data, error } = await db
+  const forward = Boolean(opts.afterTimestamp);
+  let query = db
     .from('messages')
     .select(MESSAGE_PAGE_COLUMNS)
     .eq('tenant_id', tenantId)
     .eq('conversation_id', convRow.id);
-  if (error) throw error;
-  const allSorted = ((data || []) as MessageRow[])
-    .slice()
-    .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
-
   if (opts.afterTimestamp) {
-    const after = opts.afterTimestamp;
-    const newer = allSorted.filter((m) => m.created_at > after).slice(0, limit);
-    return { messages: toStoredMessages(newer), hasMore: false };
+    query = query.gt('created_at', opts.afterTimestamp);
+  } else if (opts.beforeTimestamp) {
+    query = query.lt('created_at', opts.beforeTimestamp);
   }
 
-  const upperBoundExclusive = opts.beforeTimestamp
-    ? allSorted.filter((m) => m.created_at < opts.beforeTimestamp!)
-    : allSorted;
-  const hasMore = upperBoundExclusive.length > limit;
-  const page = upperBoundExclusive.slice(Math.max(0, upperBoundExclusive.length - limit));
-  return { messages: toStoredMessages(page), hasMore };
+  const { data, error } = await query
+    .order('created_at', { ascending: forward })
+    .order('id', { ascending: forward })
+    .limit(forward ? limit : limit + 1);
+  if (error) throw error;
+
+  const rows = (data || []) as MessageRow[];
+  const page = rows.slice(0, limit);
+  if (!forward) page.reverse();
+  return { messages: toStoredMessages(page), hasMore: !forward && rows.length > limit };
 }
 
 /**
