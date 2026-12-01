@@ -6,7 +6,7 @@ import cookieParser from 'cookie-parser';
 import { createServer as createViteServer } from 'vite';
 
 import { loadConfig } from './server/config';
-import { createSupabaseClientFromConfig } from './server/supabaseClient';
+import { trackSampledPostgrestOperation, createSupabaseClientFromConfig } from './server/supabaseClient';
 import { getGeminiClient } from './server/gemini';
 import { createAuthenticateToken } from './server/middleware/auth';
 import { aiRateLimiter, spaFallbackRateLimiter } from './server/middleware/rateLimit';
@@ -73,6 +73,12 @@ process.on('uncaughtException', (err) => {
 async function startServer() {
   const config = loadConfig();
   const app = express();
+  app.use((req, _res, next) => {
+    trackSampledPostgrestOperation(() => {
+      const route = req.route?.path;
+      return typeof route === 'string' ? route : 'unmatched';
+    }, next);
+  });
 
   // Achado real em produção: o Render (nosso host) fica atrás de um proxy
   // reverso que sempre seta X-Forwarded-For, mas o Express nunca declarou
