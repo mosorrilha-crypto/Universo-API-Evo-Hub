@@ -272,7 +272,8 @@ export async function resolveCredentialsForTenant(
 ): Promise<ResolvedTenant> {
   // Explicit cutover takes precedence while retaining the Evolution row for rollback.
   // Fail closed to Meta if credentials are misconfigured; never silently send via Evolution.
-  if (isMetaSharedTenant(tenantId)) {
+  const rollbackTenantId = process.env.EVOLUTION_ROLLBACK_TENANT_ID?.trim();
+  if (isMetaSharedTenant(tenantId) && rollbackTenantId !== tenantId) {
     return {
       tenantId,
       provider: 'meta',
