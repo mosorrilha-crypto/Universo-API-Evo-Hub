@@ -40,6 +40,11 @@ vi.mock('../../services/sendBubbles', async (importOriginal) => {
   return { ...actual, sendBubbles };
 });
 
+vi.mock('../../services/conversationStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../services/conversationStore')>();
+  return { ...actual, getConversationSendState: actual.getConversation };
+});
+
 const { createWebhooksRouter } = await import('../webhooks');
 const { initDb } = await import('../../services/db');
 const { createFakeSupabase } = await import('../../services/__tests__/fakeSupabase');
