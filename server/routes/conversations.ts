@@ -474,7 +474,15 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
     const [memoryResult, traceResult, windowResult, readinessResult] = await Promise.allSettled([
       getContactAgentMemory(tenantId, phone),
       tracePromise,
-      getCustomerServiceWindowStatus(tenantId, phone),
+      getConversationPhoneNumberId(tenantId, phone).then(async numberId => {
+        const channel = await resolveCredentialsForConversation(
+          tenantId,
+          numberId,
+          { metaAccessToken, metaPhoneNumberId },
+          { evolutionApiUrl, evolutionApiKey, evolutionInstanceName }
+        );
+        return getCustomerServiceWindowStatus(tenantId, phone, channel.provider === 'meta' ? 'meta' : undefined);
+      }),
       tracePromise.then(traces => getAiReadiness(tenantId, phone, {
         lastSendStatus: traces[0]?.final_send_status,
         lastDecisionAt: traces[0]?.created_at,

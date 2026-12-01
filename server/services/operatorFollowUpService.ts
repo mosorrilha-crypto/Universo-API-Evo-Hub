@@ -58,9 +58,9 @@ export interface WindowStatus {
 }
 
 /** Última mensagem do cliente nesta conversa + status da janela de 24h da Meta — usado tanto pelo timer no card de escalonamento quanto pela decisão de texto livre vs template. */
-export async function getCustomerServiceWindowStatus(tenantId: string, phone: string): Promise<WindowStatus> {
+export async function getCustomerServiceWindowStatus(tenantId: string, phone: string, provider?: 'meta' | 'evolution'): Promise<WindowStatus> {
   const conv = await getConversation(tenantId, phone);
-  const leadMessages = (conv?.messages || []).filter((m) => m.sender === 'lead');
+  const leadMessages = (conv?.messages || []).filter((m) => m.sender === 'lead' && (provider !== 'meta' || m.id?.startsWith('wamid.')));
   if (!leadMessages.length) return { withinWindow: false, lastLeadMessageAt: null, windowExpiresAt: null };
 
   const lastLeadMessageAt = leadMessages.reduce((latest, m) => (m.timestamp > latest ? m.timestamp : latest), leadMessages[0].timestamp);
@@ -149,7 +149,7 @@ export async function sendOperatorGuidedFollowUp(
     return { sent: false, reason: 'Canal Instagram ainda não suporta retomada automática.' };
   }
 
-  const window = channel.provider === 'meta' ? await getCustomerServiceWindowStatus(tenantId, escalation.phone) : null;
+  const window = channel.provider === 'meta' ? await getCustomerServiceWindowStatus(tenantId, escalation.phone, 'meta') : null;
 
   if (channel.provider === 'meta' && window && !window.withinWindow) {
     // TASK-0399: tenant pode desligar o convite proativo de reativação —
