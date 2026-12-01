@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initDb } from '../db';
 import { createFakeSupabase } from './fakeSupabase';
-const mocks = vi.hoisted(() => ({ conversation: vi.fn(), knowledge: vi.fn(), channel: vi.fn(), generating: vi.fn() }));
-vi.mock('../conversationStore', () => ({ getConversation: (...args: unknown[]) => mocks.conversation(...args) }));
+const mocks = vi.hoisted(() => ({ knowledge: vi.fn(), channel: vi.fn(), generating: vi.fn() }));
 vi.mock('../knowledgeBaseStore', () => ({ getRuntimeKnowledgeBase: (...args: unknown[]) => mocks.knowledge(...args) }));
 vi.mock('../tenantResolver', () => ({ resolveCredentialsForConversation: (...args: unknown[]) => mocks.channel(...args) }));
 vi.mock('../generatingLock', () => ({ isGenerating: (...args: unknown[]) => mocks.generating(...args) }));
@@ -11,7 +10,6 @@ import { getAiReadiness } from '../aiReadiness';
 const now = Date.parse('2026-11-10T18:00:00Z');
 const deps = { aiConfigured: true, sharedMeta: {}, sharedEvo: {} };
 let db: ReturnType<typeof createFakeSupabase>;
-let conversation: any;
 beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(now);
   db = createFakeSupabase({
@@ -20,8 +18,6 @@ beforeEach(() => {
     messages: [{ id: 'in', tenant_id: 'a', conversation_id: 'conv-a', sender: 'lead', created_at: new Date(now - 60000).toISOString() }],
   });
   initDb(db);
-  conversation = { phone: '123', messages: [{ sender: 'lead', timestamp: new Date(now - 60000).toISOString() }] };
-  mocks.conversation.mockReset().mockResolvedValue(conversation);
   mocks.knowledge.mockReset().mockResolvedValue({ knowledgeBase: {} });
   mocks.channel.mockReset().mockResolvedValue({ provider: 'evolution', evolutionApiUrl: 'https://evo.example', evolutionApiKey: 'private-key', evolutionInstanceName: 'instance-a' });
   mocks.generating.mockReset().mockReturnValue(false);
@@ -48,17 +44,17 @@ describe('prontidão real da IA por lead', () => {
     expect((await check()).reason).not.toBe('restricted_hours');
   });
   it('bloqueio do contato impede selo pronto', async () => {
-    conversation.aiBlockedAt = new Date(now).toISOString();
+    db.__tables.conversations[0].ai_blocked_at = new Date(now).toISOString();
     expect((await check()).reason).toBe('contact_blocked');
   });
   it('conversa iniciada manualmente aguarda qualificação', async () => {
-    conversation.messages = [{ sender: 'agent', sentBy: 'operator', timestamp: new Date(now - 600000).toISOString() }];
+    db.__tables.messages = [{ id: 'op', tenant_id: 'a', conversation_id: 'conv-a', sender: 'agent', sent_by: 'operator', created_at: new Date(now - 600000).toISOString() }];
     expect((await check()).reason).toBe('operator_started');
   });
   it('respeita a pausa humana e a devolução explícita', async () => {
-    conversation.messages.push({ sender: 'agent', sentBy: 'operator', timestamp: new Date(now - 60000).toISOString() });
+    db.__tables.messages.push({ id: 'op', tenant_id: 'a', conversation_id: 'conv-a', sender: 'agent', sent_by: 'operator', created_at: new Date(now - 30000).toISOString() });
     expect((await check()).reason).toBe('operator_active');
-    conversation.operatorAiReleaseAt = new Date(now).toISOString();
+    db.__tables.conversations[0].operator_ai_release_at = new Date(now).toISOString();
     expect((await check()).state).toBe('ready');
   });
   it('mostra geração baseada na trava real do servidor', async () => {
@@ -75,7 +71,7 @@ describe('prontidão real da IA por lead', () => {
     db.__tables.agent_status[0].ads_only = true;
     expect(await check()).toMatchObject({ state: 'conditional', reason: 'ads_only' });
     expect(db.__tables.conversations[0]).not.toHaveProperty('ad_greeting_matched_at');
-    conversation.adGreetingMatchedAt = new Date(now).toISOString();
+    db.__tables.conversations[0].ad_greeting_matched_at = new Date(now).toISOString();
     expect((await check()).state).toBe('ready');
   });
   it('contato com anúncio real é elegível', async () => {
@@ -97,7 +93,7 @@ describe('prontidão real da IA por lead', () => {
   it('timeout e falha de leitura não viram pronto', async () => {
     vi.mocked(fetch).mockRejectedValue(new Error('timeout'));
     expect((await check()).state).toBe('unknown');
-    mocks.conversation.mockRejectedValue(new Error('db'));
+    vi.spyOn(db, 'from').mockImplementation(() => { throw new Error('db'); });
     expect((await check()).state).toBe('unknown');
   });
   it.each(['send_failed', 'not_sent_blocked', 'not_sent_calendar_error'])('resultado recente %s impede verde', async lastSendStatus => {
@@ -117,7 +113,6 @@ describe('prontidão real da IA por lead', () => {
       { tenant_id: 'a', conversation_id: 'conv-other', sender: 'lead', created_at: new Date(now).toISOString() },
     ];
     expect((await check()).reason).toBe('receive_unverified');
-    expect(mocks.conversation).toHaveBeenCalledWith('a', '123');
     expect(mocks.channel).toHaveBeenCalledWith('a', undefined, {}, {});
   });
 });
