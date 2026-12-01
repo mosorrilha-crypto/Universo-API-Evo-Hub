@@ -144,20 +144,19 @@ async function processLoop(deps: TranscriptionQueueDeps) {
     pendingQueue = Math.max(0, pendingQueue - 1);
 
     const message = claimed.payload as ParsedIncomingMessage;
-    const resolvedTenant = message.provider === 'evolution'
-      ? await resolveTenantByEvolutionInstance(message.instanceName, {
-          evolutionInstanceName: deps.evolutionInstanceName,
-          evolutionApiUrl: deps.evolutionApiUrl,
-          evolutionApiKey: deps.evolutionApiKey,
-        })
-      : message.provider === 'instagram'
-      ? await resolveTenantByInstagramAccountId(message.instagramAccountId)
-      : await resolveTenantByPhoneNumberId(message.phoneNumberId, {
-          metaAccessToken: deps.metaAccessToken,
-          metaPhoneNumberId: deps.metaPhoneNumberId,
-        });
-
     try {
+      const resolvedTenant = message.provider === 'evolution'
+        ? await resolveTenantByEvolutionInstance(message.instanceName, {
+            evolutionInstanceName: deps.evolutionInstanceName,
+            evolutionApiUrl: deps.evolutionApiUrl,
+            evolutionApiKey: deps.evolutionApiKey,
+          })
+        : message.provider === 'instagram'
+        ? await resolveTenantByInstagramAccountId(message.instagramAccountId)
+        : await resolveTenantByPhoneNumberId(message.phoneNumberId, {
+            metaAccessToken: deps.metaAccessToken,
+            metaPhoneNumberId: deps.metaPhoneNumberId,
+          });
       if (!resolvedTenant.tenantId || resolvedTenant.tenantId !== claimed.tenant_id || resolvedTenant.unknownChannel) {
         throw new Error('Não foi possível revalidar o tenant/canal do áudio pendente.');
       }
@@ -169,13 +168,21 @@ async function processLoop(deps: TranscriptionQueueDeps) {
       const attempts = Number(claimed.attempts || 1);
       const terminal = attempts >= 5;
       const retryAt = new Date(Date.now() + Math.min(60_000 * 2 ** Math.max(0, attempts - 1), 30 * 60_000)).toISOString();
-      await getPlatformDb().from('transcription_jobs').update({
-        status: terminal ? 'failed' : 'pending',
-        next_attempt_at: retryAt,
-        locked_at: null,
-        last_error: String(err?.message || err).slice(0, 500),
-        updated_at: new Date().toISOString(),
-      }).eq('id', claimed.id);
+      try {
+        const { error } = await getPlatformDb().from('transcription_jobs').update({
+          status: terminal ? 'failed' : 'pending',
+          next_attempt_at: retryAt,
+          locked_at: null,
+          last_error: String(err?.message || err).slice(0, 500),
+          updated_at: new Date().toISOString(),
+        }).eq('id', claimed.id);
+        if (error) throw error;
+      } catch (updateError) {
+        // Keep the worker available. The durable claim can be recovered after the lease expires.
+        console.warn('⚠️ [Fila de Transcrição] Não foi possível registrar a falha do job:', (updateError as Error).message);
+        await waitForWork();
+        continue;
+      }
       if (terminal) {
         await runWithTenantDbContext({ tenantId: claimed.tenant_id, source: 'job' }, async () => {
           await updateMessageMediaStatus(claimed.tenant_id, message.messageId, 'failed', { attempts, error: String(err?.message || err) });
