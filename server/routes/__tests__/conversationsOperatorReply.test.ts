@@ -68,7 +68,7 @@ afterEach(() => {
 function seed(leadMessageAgoMs: number | null) {
   const messages = leadMessageAgoMs === null
     ? []
-    : [{ id: 'm-1', sender: 'lead', type: 'text', text: 'Oi', created_at: new Date(Date.now() - leadMessageAgoMs).toISOString(), reply_to_message_id: null, forwarded_from_message_id: null, edited_at: null, reactions: null, sent_by: null }];
+    : [{ id: 'wamid.test-inbound', sender: 'lead', type: 'text', text: 'Oi', created_at: new Date(Date.now() - leadMessageAgoMs).toISOString(), reply_to_message_id: null, forwarded_from_message_id: null, edited_at: null, reactions: null, sent_by: null }];
 
   supabase = createFakeSupabase({
     tenants: [{ id: TENANT_ID, name: 'Studio Bella Vita' }],
