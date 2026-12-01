@@ -60,7 +60,7 @@ export interface WindowStatus {
 /** Última mensagem do cliente nesta conversa + status da janela de 24h da Meta — usado tanto pelo timer no card de escalonamento quanto pela decisão de texto livre vs template. */
 export async function getCustomerServiceWindowStatus(tenantId: string, phone: string, provider?: 'meta' | 'evolution'): Promise<WindowStatus> {
   const conv = await getConversation(tenantId, phone);
-  const leadMessages = (conv?.messages || []).filter((m) => m.sender === 'lead' && (provider !== 'meta' || m.id.startsWith('wamid.')));
+  const leadMessages = (conv?.messages || []).filter((m) => m.sender === 'lead' && (provider !== 'meta' || m.id?.startsWith('wamid.')));
   if (!leadMessages.length) return { withinWindow: false, lastLeadMessageAt: null, windowExpiresAt: null };
 
   const lastLeadMessageAt = leadMessages.reduce((latest, m) => (m.timestamp > latest ? m.timestamp : latest), leadMessages[0].timestamp);
