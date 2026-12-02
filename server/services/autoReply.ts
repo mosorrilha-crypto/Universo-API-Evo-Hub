@@ -591,6 +591,8 @@ async function buildCachedSystemInstruction(tenantId: string, agent: AgentType, 
 
 ${agent === 'agendamento' && !agendaEnabled ? AGENT_INSTRUCTIONS_WITHOUT_AUTOMATIC_CALENDAR : AGENT_INSTRUCTIONS[agent]}
 
+${agent === 'agendamento' ? `DADOS JÁ INFORMADOS: leia o lote atual inteiro junto com o histórico antes de responder. Separe nome da pessoa a atender, dia e horário desejados. Quando alguém agenda para outra pessoa, preserve o nome do interlocutor e não use o nome da outra pessoa como nomeCapturado. Pergunte somente o dado necessário que ainda falta, um por vez. Um horário exato como 18h já responde à pergunta sobre manhã/tarde. Se a pessoa já respondeu, avance com a resposta dela. Trate uma preferência como pendente até a confirmação real. Quando os dados estiverem completos e a equipe precisar confirmar, marque needsHumanConfirmation como true.` : ''}
+
 ${globalLayer}
 
 ${buildStyleRulesSection(agent)}
