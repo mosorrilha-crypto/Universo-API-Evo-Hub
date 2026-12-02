@@ -474,15 +474,32 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
     const [memoryResult, traceResult, windowResult, readinessResult] = await Promise.allSettled([
       getContactAgentMemory(tenantId, phone),
       tracePromise,
-      getConversationPhoneNumberId(tenantId, phone).then(async numberId => {
+      (async () => {
+        const db = getDb();
+        const { data: conversation, error: conversationError } = await db.from('conversations')
+          .select('id, phone_number_id').eq('tenant_id', tenantId).eq('phone', phone).maybeSingle();
+        if (conversationError) throw conversationError;
+        if (!conversation) return { withinWindow: false, lastLeadMessageAt: null, windowExpiresAt: null };
+
         const channel = await resolveCredentialsForConversation(
           tenantId,
-          numberId,
+          conversation.phone_number_id,
           { metaAccessToken, metaPhoneNumberId },
           { evolutionApiUrl, evolutionApiKey, evolutionInstanceName }
         );
-        return getCustomerServiceWindowStatus(tenantId, phone, channel.provider === 'meta' ? 'meta' : undefined);
-      }),
+        let query = db.from('messages').select('created_at')
+          .eq('tenant_id', tenantId).eq('conversation_id', conversation.id).eq('sender', 'lead');
+        if (channel.provider === 'meta') query = query.like('id', 'wamid.%');
+        const { data: message, error } = await query.order('created_at', { ascending: false }).limit(1).maybeSingle();
+        if (error) throw error;
+        const lastLeadMessageAt = message?.created_at ?? null;
+        const expiresAt = lastLeadMessageAt ? Date.parse(lastLeadMessageAt) + 24 * 60 * 60 * 1000 : NaN;
+        return {
+          withinWindow: Number.isFinite(expiresAt) && Date.now() < expiresAt,
+          lastLeadMessageAt,
+          windowExpiresAt: Number.isFinite(expiresAt) ? new Date(expiresAt).toISOString() : null,
+        };
+      })(),
       tracePromise.then(traces => getAiReadiness(tenantId, phone, {
         lastSendStatus: traces[0]?.final_send_status,
         lastDecisionAt: traces[0]?.created_at,
