@@ -20,6 +20,8 @@ import {
 import { ManualFollowUp } from './ManualFollowUp';
 import type { ContactProfileData } from './ownerPanelTypes';
 import { ContactJourneyTimeline } from './ContactJourneyTimeline';
+import { financeDay, transactionCashDate } from '../../lib/financeDashboard';
+import type { FinanceDataStatus } from '../financial/FinanceDashboard';
 import type { ContactJourneyEvent } from '../../types';
 import { getAgendaEventDuration, makeAgendaWallClockInterval, toAgendaWallClock } from '../../lib/agendaWallClock';
 
@@ -52,6 +54,8 @@ interface ConversationContextSidebarProps {
   currency?: string;
   /** Abre o mesmo TransactionDialog do Financeiro (WhatsAppLeadsSim.tsx), pré-preenchido com este contato — indisponível (undefined) quando o módulo Financeiro está desligado pro tenant ou o lead ainda não é real. */
   onRegisterPayment?: () => void;
+  onOpenFinance?: () => void;
+  financeDataStatus?: FinanceDataStatus;
 }
 
 export const ConversationContextSidebar: React.FC<ConversationContextSidebarProps> = ({
@@ -69,6 +73,8 @@ export const ConversationContextSidebar: React.FC<ConversationContextSidebarProp
   onSaveMemory,
   currency,
   onRegisterPayment,
+  onOpenFinance,
+  financeDataStatus,
 }) => {
   const [copied, setCopied] = useState(false);
   const [isResyncing, setIsResyncing] = useState(false);
@@ -462,17 +468,25 @@ export const ConversationContextSidebar: React.FC<ConversationContextSidebarProp
             <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
               Pagamentos
             </span>
-            <button
-              type="button"
-              onClick={onRegisterPayment}
+            <div className="flex flex-wrap justify-end gap-1">
+              {onOpenFinance && <button type="button" onClick={onOpenFinance} className="rounded-lg border border-slate-700 px-2 py-1 text-[10px] font-semibold text-slate-200 hover:bg-slate-800">
+                Ver no financeiro
+              </button>}
+              <button
+                type="button"
+                onClick={onRegisterPayment}
               title="Registrar um recebimento deste cliente (ex: seña já paga, resto agora) — vai pro Financeiro"
               className="flex items-center gap-1 rounded-lg bg-emerald-500/90 px-2 py-1 text-[10px] font-bold text-slate-950 hover:bg-emerald-400 transition-colors cursor-pointer"
             >
-              <Plus className="w-3 h-3" />
-              Registrar
-            </button>
+                <Plus className="w-3 h-3" />
+                Registrar
+              </button>
+            </div>
           </div>
 
+          {financeDataStatus && financeDataStatus !== 'ready' && (
+            <p className="mb-2 text-xs text-amber-200" role="status">{financeDataStatus === 'loading' ? 'Carregando pagamentos…' : 'O histórico de pagamentos não está completo. Confira no Financeiro.'}</p>
+          )}
           {contact?.payments && contact.payments.length > 0 ? (
             <div className="space-y-2">
               {contact.payments.map((payment) => (
@@ -483,7 +497,7 @@ export const ConversationContextSidebar: React.FC<ConversationContextSidebarProp
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-slate-200 truncate">{payment.productName}</p>
                     <p className="text-[10px] text-slate-500">
-                      {new Date(payment.date).toLocaleDateString('pt-BR')} · {payment.paymentMethod}
+                      {financeDay(transactionCashDate(payment)).split('-').reverse().join('/') || '—'} · {payment.paymentMethod}
                     </p>
                   </div>
                   <div className="text-right shrink-0">
@@ -502,11 +516,11 @@ export const ConversationContextSidebar: React.FC<ConversationContextSidebarProp
                 </div>
               ))}
             </div>
-          ) : (
+          ) : !financeDataStatus || financeDataStatus === 'ready' ? (
             <div className="p-3 bg-slate-800/20 rounded-xl border border-slate-800 text-center">
               <span className="text-xs text-slate-500">Nenhum pagamento registrado</span>
             </div>
-          )}
+          ) : null}
         </div>
       )}
 

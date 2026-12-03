@@ -45,12 +45,12 @@ describe('FinancialWorkspace — navegação por contexto', () => {
   it('abre no resumo e troca para títulos sem empilhar os dois painéis', () => {
     render(<FinancialWorkspace {...props} />);
 
-    expect(screen.getByText('Resumo financeiro visível')).not.toBeNull();
-    expect(screen.getByText('Área operacional: titles').closest('[hidden]')).not.toBeNull();
+    expect(screen.getByRole('heading', { name: 'Financeiro' })).not.toBeNull();
+    expect(screen.queryByText('Área operacional: titles')).toBeNull();
 
     fireEvent.click(mobileNavigation(/títulos/i)!);
 
-    expect(screen.getByText('Resumo financeiro visível').closest('[hidden]')).not.toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Financeiro' })).toBeNull();
     expect(screen.getByText('Área operacional: titles')).not.toBeNull();
     expect(mobileNavigation(/títulos/i)?.getAttribute('aria-pressed')).toBe('true');
   });
@@ -63,7 +63,8 @@ describe('FinancialWorkspace — navegação por contexto', () => {
 
     expect(screen.getByText('Área operacional: purchases')).not.toBeNull();
     const purchasesNavigation = mobileNavigation(/compras/i);
-    expect(purchasesNavigation?.getAttribute('aria-pressed')).toBe('true');
+    expect(purchasesNavigation).toBeUndefined();
+    expect(screen.getAllByRole('button', { name: /compras/i }).some(button => button.getAttribute('aria-pressed') === 'true')).toBe(true);
   });
 
   it('mantém estoque e estrutura no menu compacto Mais do celular', () => {

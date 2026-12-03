@@ -60,6 +60,7 @@ import { LoginModal } from './components/LoginModal';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { setUnauthorizedHandler, apiFetch, setTenantOverride } from './lib/apiClient';
 import { ACTIVE_TAB_STORAGE_KEY, parseStoredActiveTab } from './lib/activeTab';
+import type { FinanceDataStatus } from './components/financial/FinanceDashboard';
 import { startVisiblePolling } from './lib/visiblePolling';
 import { hasRoleAtLeast } from './lib/roles';
 import {
@@ -546,6 +547,11 @@ export const App: React.FC = () => {
   // começa vazia e é populada pelo fetch real a cada carregamento/troca de
   // tenant, mesma correção aplicada ao cache de leads.
   const [transactions, setTransactions] = useState<FinancialTransaction[]>([]);
+  const [financeSnapshot, setFinanceSnapshot] = useState<{ tenantId: string; status: FinanceDataStatus }>();
+  const financeDataStatus = financeSnapshot?.tenantId === activeTenant.id ? financeSnapshot.status : 'loading';
+  const [financeRefresh, setFinanceRefresh] = useState(0);
+  const refreshFinance = () => setFinanceRefresh(value => value + 1);
+  const tenantTransactions = React.useMemo(() => transactions.filter(tx => tx.tenantId === activeTenant.id), [transactions, activeTenant.id]);
 
   // Despesas recorrentes (TASK-0097) — cadastro, não precisa do mesmo cache
   // local otimista dos leads/transações (baixo volume, sem tela offline
@@ -722,7 +728,10 @@ export const App: React.FC = () => {
   const [systemLogsLoading, setSystemLogsLoading] = useState(false);
 
   // Inter-tab Selection States
-  const [financialPreselectedLead, setFinancialPreselectedLead] = useState<LeadInfo | null>(null);
+  const [financialPreselectedLead, setFinancialPreselectedLead] = useState<{ tenantId: string; lead: LeadInfo } | null>(null);
+  useEffect(() => {
+    if (activeTab !== 'financial') setFinancialPreselectedLead(null);
+  }, [activeTab]);
 
   // Toast Notification
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -1041,37 +1050,32 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTenant.id]);
 
-  // Financeiro real (mesmo padrão de fetchCrmLeads acima) — merge por id,
-  // marca isReal pra distinguir de dado de demonstração local. Quando o
-  // módulo estiver desligado, não chama a API protegida e limpa a visão local.
+  // The same tenant-scoped snapshot feeds Financeiro and the contact profile.
+  const financeInUse = activeTab === 'financial' || activeTab === 'whatsapp';
   useEffect(() => {
     if (!canSeeFinancial) {
       setTransactions([]);
+      setFinanceSnapshot(undefined);
       return;
     }
+    if (!financeInUse) return;
     let cancelled = false;
-    const fetchFinancialTransactions = () => {
-      return apiFetch('/api/financial/transactions')
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (!data?.transactions || cancelled) return;
-          const currentRealIds = new Set((data.transactions as any[]).map((tx) => tx.id));
-          setTransactions((prev) => {
-            const byId = new Map<string, FinancialTransaction>(
-              prev.filter((t) => !(t as any).isReal || currentRealIds.has(t.id)).map((t) => [t.id, t])
-            );
-            for (const tx of data.transactions as any[]) {
-              byId.set(tx.id, { ...tx, tenantId: activeTenant.id, isReal: true } as FinancialTransaction);
-            }
-            return Array.from(byId.values());
-          });
-        })
-        .catch(() => {});
+    const fetchFinancialTransactions = async () => {
+      try {
+        const response = await apiFetch('/api/financial/transactions');
+        if (!response.ok) throw new Error('Finance request rejected');
+        const data = await response.json();
+        if (!Array.isArray(data?.transactions)) throw new Error('Invalid finance response');
+        if (cancelled) return;
+        setTransactions(data.transactions.map((tx: FinancialTransaction) => ({ ...tx, tenantId: activeTenant.id, isReal: true })));
+        setFinanceSnapshot({ tenantId: activeTenant.id, status: data.complete === false ? 'incomplete' : 'ready' });
+      } catch {
+        if (!cancelled) setFinanceSnapshot({ tenantId: activeTenant.id, status: 'error' });
+      }
     };
-    const stop = startVisiblePolling(fetchFinancialTransactions, 8000);
+    const stop = startVisiblePolling(fetchFinancialTransactions, 30_000);
     return () => { cancelled = true; stop(); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTenant.id, canSeeFinancial]);
+  }, [activeTenant.id, canSeeFinancial, financeInUse, financeRefresh]);
 
   // Despesas recorrentes (TASK-0097) — baixo volume/baixa frequência de
   // mudança, não precisa do polling de 8s dos leads/transações; refetchRecurringExpenses
@@ -1429,7 +1433,8 @@ export const App: React.FC = () => {
       showToast('Não foi possível salvar essa cobrança no servidor. Tente de novo.');
       return false;
     }
-    setTransactions((prev) => [{ ...newTx, isReal: true }, ...prev]);
+    setTransactions((prev) => [{ ...newTx, tenantId: activeTenant.id, isReal: true }, ...prev]);
+    refreshFinance();
     showToast('Transação registrada com sucesso!');
     return true;
   };
@@ -1451,6 +1456,7 @@ export const App: React.FC = () => {
       }
     }
     setTransactions((prev) => prev.map((t) => (t.id === id ? { ...t, status: newStatus } : t)));
+    refreshFinance();
     showToast('Status do pagamento atualizado');
   };
 
@@ -1467,6 +1473,7 @@ export const App: React.FC = () => {
       }
     }
     setTransactions((prev) => prev.filter((t) => t.id !== txId));
+    refreshFinance();
     showToast('Fatura excluída');
   };
 
@@ -1549,7 +1556,7 @@ export const App: React.FC = () => {
       showToast('O módulo Financeiro não está habilitado para esta empresa.');
       return;
     }
-    setFinancialPreselectedLead(lead);
+    setFinancialPreselectedLead({ tenantId: activeTenant.id, lead });
     handleSetActiveTab('financial');
   };
 
@@ -1822,13 +1829,16 @@ export const App: React.FC = () => {
             onGoToEscalations={() => handleSetActiveTab('escalations')}
             onGoToAgenda={canSeeAgenda ? () => handleSetActiveTab('agenda') : undefined}
             onGoToCrm={canSeeCrm ? () => handleSetActiveTab('crm') : undefined}
-            onGoToFinancial={canSeeFinancial ? () => handleSetActiveTab('financial') : undefined}
+            onGoToFinancial={canSeeFinancial ? () => { setFinancialPreselectedLead(null); handleSetActiveTab('financial'); } : undefined}
+            onOpenContactFinance={canSeeFinancial ? handleNavigateToFinancial : undefined}
+            onFinanceChanged={canSeeFinancial ? refreshFinance : undefined}
+            financeDataStatus={canSeeFinancial ? financeDataStatus : undefined}
             openLeadPhone={whatsAppOpenLead?.phone}
             openLeadRequestId={whatsAppOpenLead?.requestId}
             onThreadOpenChange={setIsMobileWhatsAppThreadOpen}
             financialModuleEnabled={canSeeFinancial}
             onAddTransaction={handleAddTransaction}
-            transactions={transactions}
+            transactions={tenantTransactions}
             operatorName={currentUser?.name}
             closeThreadSignal={closeThreadSignal}
             pendingConversasAction={pendingConversasAction}
@@ -1863,7 +1873,7 @@ export const App: React.FC = () => {
               currentUser={currentUser || GUEST_USER}
               onNavigateToFinancial={handleNavigateToFinancial}
               escalations={escalations}
-              transactions={transactions}
+              transactions={tenantTransactions}
               onGoToEscalations={() => handleSetActiveTab('escalations')}
             />
           </Suspense>
@@ -1880,7 +1890,7 @@ export const App: React.FC = () => {
           >
           <Suspense fallback={<TabLoadingFallback />}>
             <AgendaWorkspace
-              transactions={transactions}
+              transactions={tenantTransactions}
               onAddTransaction={handleAddTransaction}
               onUpdateTransactionStatus={handleUpdateTransactionStatus}
               onDeleteTransaction={handleDeleteTransaction}
@@ -1906,7 +1916,16 @@ export const App: React.FC = () => {
           >
           <Suspense fallback={<TabLoadingFallback />}>
             <FinancialWorkspace
-              transactions={transactions}
+              key={`${activeTenant.id}:${financialPreselectedLead?.lead.id || 'all'}`}
+              transactions={tenantTransactions}
+              preselectedLead={financialPreselectedLead?.tenantId === activeTenant.id ? financialPreselectedLead.lead : null}
+              dataStatus={financeDataStatus}
+              onRefresh={refreshFinance}
+              onClearContact={() => setFinancialPreselectedLead(null)}
+              onOpenConversation={canSeeConversations ? (phone) => {
+                setWhatsAppOpenLead({ phone, requestId: Date.now() });
+                handleSetActiveTab('whatsapp');
+              } : undefined}
               onAddTransaction={handleAddTransaction}
               onUpdateTransactionStatus={handleUpdateTransactionStatus}
               onDeleteTransaction={handleDeleteTransaction}

@@ -1,3 +1,5 @@
+import type { FinanceDataStatus } from './financial/FinanceDashboard';
+import { financeContactKey } from '../lib/financeDashboard';
 import { AiReadinessBadge } from './chat/AiReadinessBadge';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { LeadInfo, TranscriptionResult, SavedTranscriptItem, ChatMessage, FullConversationAnalysis, AgentKnowledgeBase, Tenant, type ActiveTab, type ContactAgentContext, type ContactJourneyEvent, type EscalationInfo, type FinancialTransaction, type PaymentMethod, type PaymentStatus } from '../types';
@@ -205,6 +207,9 @@ interface WhatsAppLeadsSimProps {
       gaveta "Ferramentas" (toolbarSettingsBody) nem aparece. */
   onGoToCrm?: () => void;
   onGoToFinancial?: () => void;
+  onOpenContactFinance?: (lead: LeadInfo) => void;
+  onFinanceChanged?: () => void;
+  financeDataStatus?: FinanceDataStatus;
   /** TASK-0284: libera o item "Marcar como comprovante" no menu "⋮" das
       mensagens de imagem — App.tsx passa canSeeFinancial (mesmo flag que
       controla a aba Financeiro). Sem isso, nunca oferece a ação. */
@@ -450,6 +455,9 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   onGoToAgenda,
   onGoToCrm,
   onGoToFinancial,
+  onOpenContactFinance,
+  onFinanceChanged,
+  financeDataStatus,
   closeThreadSignal,
   pendingConversasAction,
   onPendingConversasActionHandled,
@@ -2745,6 +2753,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
         throw new Error(data.error || `HTTP ${res.status}`);
       }
       setPaymentAppointment(data.appointment);
+      if (manualPaymentReceived) onFinanceChanged?.();
       setIsManualAppointmentModalOpen(false);
       setManualServiceName('');
       setIsManualServiceCustom(false);
@@ -2804,6 +2813,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
         const verifyData = await verifyRes.json();
         if (!verifyRes.ok) throw new Error(verifyData.error || `HTTP ${verifyRes.status}`);
         finalAppointment = verifyData.appointment;
+        onFinanceChanged?.();
       }
 
       setPaymentAppointment(finalAppointment);
@@ -2960,10 +2970,10 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   // Financeiro/Agenda, sem endpoint nem fetch novo) pelo telefone da
   // conversa aberta, mais recente primeiro, pro card "Pagamentos" da Ficha.
   const contactPayments = React.useMemo(() => {
-    const phone = selectedLead?.phone;
+    const phone = financeContactKey(selectedLead?.phone);
     if (!phone || !transactions?.length) return [];
     return transactions
-      .filter((tx) => tx.leadPhone === phone)
+      .filter(tx => tx.entryType !== 'expense' && financeContactKey(tx.leadPhone) === phone)
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   }, [selectedLead?.phone, transactions]);
 
@@ -3187,7 +3197,10 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   const lastOpenedRequestIdRef = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (!openLeadPhone || openLeadRequestId === undefined || openLeadRequestId === lastOpenedRequestIdRef.current) return;
-    const lead = leads.find((l) => (l as any).isReal && l.phone === openLeadPhone);
+    const key = financeContactKey(openLeadPhone);
+    const exact = leads.find(l => l.isReal && l.phone === openLeadPhone);
+    const matches = key ? leads.filter(l => l.isReal && financeContactKey(l.phone) === key) : [];
+    const lead = exact ?? (matches.length === 1 ? matches[0] : undefined);
     if (!lead) return;
     lastOpenedRequestIdRef.current = openLeadRequestId;
     setShowArchived(false);
@@ -3796,6 +3809,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
         setPaymentAppointment(data.appointment);
+        onFinanceChanged?.();
       } else {
         const created = await onAddTransaction?.({
           id: crypto.randomUUID(),
@@ -7101,6 +7115,8 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                 onOpenManualAppointment={(selectedLead as any)?.isReal ? () => setIsManualAppointmentModalOpen(true) : undefined}
                 onRescheduleAppointment={handleRescheduleEvent}
                 onRegisterPayment={financialModuleEnabled && (selectedLead as any)?.isReal ? handleOpenManualPaymentDialog : undefined}
+                financeDataStatus={financeDataStatus}
+                onOpenFinance={financialModuleEnabled && onOpenContactFinance && selectedLead?.isReal ? () => onOpenContactFinance(selectedLead) : undefined}
                 journeyEvents={visibleContactJourney}
                 isJourneyLoading={isContactJourneyLoading}
                 onSaveMemory={handleSaveContactMemory}
@@ -7246,6 +7262,8 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                 onOpenManualAppointment={(selectedLead as any)?.isReal ? () => { setMobileAnalysisOpen(false); setIsManualAppointmentModalOpen(true); } : undefined}
                 onRescheduleAppointment={handleRescheduleEvent}
                 onRegisterPayment={financialModuleEnabled && (selectedLead as any)?.isReal ? () => { setMobileAnalysisOpen(false); handleOpenManualPaymentDialog(); } : undefined}
+                financeDataStatus={financeDataStatus}
+                onOpenFinance={financialModuleEnabled && onOpenContactFinance && selectedLead?.isReal ? () => { setMobileAnalysisOpen(false); onOpenContactFinance(selectedLead); } : undefined}
                 journeyEvents={visibleContactJourney}
                 isJourneyLoading={isContactJourneyLoading}
                 onSaveMemory={handleSaveContactMemory}
