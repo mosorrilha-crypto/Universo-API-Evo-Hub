@@ -193,6 +193,10 @@ describe('POST /api/escalations/:id/operator-reply', () => {
 describe('GET /api/escalations — timer de janela de 24h (issue #97)', () => {
   it('inclui withinServiceWindow/serviceWindowExpiresAt pros escalonamentos pendentes', async () => {
     seed(60 * 60 * 1000);
+    // The real summary view reads the messages table, not an embedded fixture.
+    supabase.__tables.messages = supabase.__tables.conversations[0].messages.map((message: object) => ({
+      ...message, tenant_id: TENANT_ID, conversation_id: 'conv-1',
+    }));
     const res = await fetch(`${baseUrl}/api/escalations`);
     expect(res.status).toBe(200);
     const data = await res.json();

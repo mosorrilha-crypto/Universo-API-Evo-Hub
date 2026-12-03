@@ -2684,34 +2684,22 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
   router.get('/api/escalations', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {
     const tenantId = tenantOf(req);
     const escalations = await listEscalations(tenantId, { includeArchived: req.query.includeArchived === 'true' });
-    // Issue #97 — calcula a janela de atendimento em lote pela view resumida.
-    // Buscar o histórico completo uma vez por escalonamento (e em paralelo)
-    // multiplicava as leituras de mensagens e podia estourar o timeout do
-    // Postgres quando a fila crescia.
-    const hasPendingEscalations = escalations.some((escalation) => !escalation.resolved);
-    const lastLeadMessageAtByPhone = hasPendingEscalations
-      ? await listLastLeadMessageTimestamps(tenantId)
-      : new Map<string, string | null>();
-    const withWindow = await Promise.all(
-      escalations.map(async (e) => {
-        if (e.resolved) return e;
-        if (!lastLeadMessageAtByPhone || !lastLeadMessageAtByPhone.has(e.phone) || !lastLeadMessageAtByPhone.get(e.phone)) {
-          // Compatibilidade temporária se a migration 0076 ainda não foi
-          // aplicada, se a conversa não está resumida ou se o campo está
-          // vazio (o histórico completo pode conter o dado em bases antigas).
-          const window = await getCustomerServiceWindowStatus(tenantId, e.phone);
-          return { ...e, withinServiceWindow: window.withinWindow, serviceWindowExpiresAt: window.windowExpiresAt };
-        }
-        const lastLeadMessageAt = lastLeadMessageAtByPhone.get(e.phone) || null;
-        const expiresAtMs = lastLeadMessageAt ? Date.parse(lastLeadMessageAt) + 24 * 60 * 60 * 1000 : NaN;
-        const windowExpiresAt = Number.isFinite(expiresAtMs) ? new Date(expiresAtMs).toISOString() : null;
-        return {
-          ...e,
-          withinServiceWindow: Number.isFinite(expiresAtMs) && Date.now() < expiresAtMs,
-          serviceWindowExpiresAt: windowExpiresAt,
-        };
-      })
-    );
+    // The full-tenant view was truncated at 1,000 rows, which caused a
+    // whole conversation history fetch for every omitted escalation on each poll.
+    const isPending = (e: typeof escalations[number]) => !e.resolved && e.status !== 'archived';
+    const pendingPhones = escalations.filter(isPending).map(e => e.phone);
+    const lastLeadMessageAtByPhone = await listLastLeadMessageTimestamps(tenantId, pendingPhones);
+    const now = Date.now();
+    const withWindow = escalations.map(e => {
+      if (!isPending(e)) return e;
+      const lastLeadMessageAt = lastLeadMessageAtByPhone.get(e.phone);
+      const expiresAtMs = lastLeadMessageAt ? Date.parse(lastLeadMessageAt) + 24 * 60 * 60 * 1000 : NaN;
+      return {
+        ...e,
+        withinServiceWindow: Number.isFinite(expiresAtMs) && now < expiresAtMs,
+        serviceWindowExpiresAt: Number.isFinite(expiresAtMs) ? new Date(expiresAtMs).toISOString() : null,
+      };
+    });
     res.json({ escalations: withWindow });
   }));
 
