@@ -873,30 +873,55 @@ export async function listCrmConversationSummaries(tenantId: string): Promise<Ar
     }));
 }
 
-/**
- * Retorna de uma só vez o horário da última mensagem do cliente por conversa.
- * `null` sinaliza que a coluna da migration 0076 ainda não está disponível,
- * permitindo que a rota use o caminho de compatibilidade antigo.
+/** Read timestamps only for contacts that actually have an active escalation.
+ * Bounded batches keep the request URL and PostgREST row count below their limits.
+ * A null value is authoritative: no customer message is available for that phone.
  */
-export async function listLastLeadMessageTimestamps(tenantId: string): Promise<Map<string, string | null> | null> {
-  const { data, error } = await getDb()
-    .from('conversation_list_summaries')
-    .select('phone, last_lead_message_at')
-    .eq('tenant_id', tenantId);
+export async function listLastLeadMessageTimestamps(
+  tenantId: string,
+  phones: Iterable<string>,
+): Promise<Map<string, string | null>> {
+  const requested = [...new Set(phones)].filter(Boolean);
+  const timestamps = new Map<string, string | null>(requested.map(phone => [phone, null]));
+  if (requested.length === 0) return timestamps;
 
-  const missingSummaryView = error && (
-    error.code === 'PGRST205' ||
-    error.code === '42P01' ||
-    error.code === '42703' ||
-    error.code === 'PGRST204' ||
-    String(error.message || '').includes('conversation_list_summaries') ||
-    String(error.message || '').includes('last_lead_message_at')
-  );
-  if (missingSummaryView) return null;
-  if (error) throw error;
-
-  return new Map(((data || []) as Array<{ phone: string; last_lead_message_at: string | null }>)
-    .map((row) => [row.phone, row.last_lead_message_at]));
+  const db = getDb();
+  const batchSize = 100;
+  for (let offset = 0; offset < requested.length; offset += batchSize) {
+    const batch = requested.slice(offset, offset + batchSize);
+    const { data, error } = await db
+      .from('conversation_list_summaries')
+      .select('phone, last_lead_message_at')
+      .eq('tenant_id', tenantId)
+      .in('phone', batch);
+    const missingSummaryView = error && (
+      error.code === 'PGRST205' || error.code === '42P01' ||
+      error.code === '42703' || error.code === 'PGRST204'
+    );
+    if (missingSummaryView) {
+      // Legacy installations without the view still read at most one
+      // timestamp per contact, never the messages or conversation labels.
+      // Keep compatibility bounded in concurrency as well as response size.
+      for (let index = offset; index < requested.length; index += 8) {
+        await Promise.all(requested.slice(index, index + 8).map(async phone => {
+          const { data: conversation, error: conversationError } = await db
+            .from('conversations').select('id').eq('tenant_id', tenantId).eq('phone', phone).maybeSingle();
+          if (conversationError) throw conversationError;
+          if (!conversation) return;
+          const { data: lead, error: messageError } = await db
+            .from('messages').select('created_at').eq('tenant_id', tenantId)
+            .eq('conversation_id', conversation.id).eq('sender', 'lead')
+            .order('created_at', { ascending: false }).limit(1).maybeSingle();
+          if (messageError) throw messageError;
+          timestamps.set(phone, lead?.created_at ?? null);
+        }));
+      }
+      return timestamps;
+    }
+    if (error) throw error;
+    for (const row of data || []) timestamps.set(row.phone, row.last_lead_message_at ?? null);
+  }
+  return timestamps;
 }
 
 /**
