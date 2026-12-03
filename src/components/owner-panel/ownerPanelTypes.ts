@@ -48,6 +48,7 @@ export interface ContactPaymentSummary {
   paymentMethod: string;
   status: 'pago' | 'pendente' | 'atrasado' | 'cancelado';
   date: string;
+  verifiedPaymentAt?: string;
   productName: string;
 }
 

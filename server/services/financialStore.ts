@@ -108,14 +108,20 @@ function toFinancialTransactionRecord(row: FinancialTransactionRow): FinancialTr
 
 /** Todas as cobranças/transações já registradas pro tenant, mais recentes primeiro. */
 export async function listFinancialTransactions(tenantId: string): Promise<FinancialTransactionRecord[]> {
+  return (await listFinancialTransactionSnapshot(tenantId)).transactions;
+}
+
+/** Detect a truncated PostgREST response rather than presenting partial totals as a close. */
+export async function listFinancialTransactionSnapshot(tenantId: string) {
   const db = getDb();
-  const { data, error } = await db
+  const { data, error, count } = await db
     .from('financial_transactions')
-    .select(FINANCIAL_TRANSACTION_COLUMNS)
+    .select(FINANCIAL_TRANSACTION_COLUMNS, { count: 'exact' })
     .eq('tenant_id', tenantId)
     .order('date', { ascending: false });
   if (error) throw error;
-  return (data as FinancialTransactionRow[]).map(toFinancialTransactionRecord);
+  const transactions = (data as FinancialTransactionRow[]).map(toFinancialTransactionRecord);
+  return { transactions, complete: typeof count === 'number' ? count === transactions.length : transactions.length < 1000 };
 }
 
 export interface CreateFinancialTransactionInput {

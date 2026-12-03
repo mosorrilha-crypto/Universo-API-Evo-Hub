@@ -1,6 +1,6 @@
 import { Router, type RequestHandler } from 'express';
 import {
-  listFinancialTransactions,
+  listFinancialTransactionSnapshot,
   createFinancialTransaction,
   updateFinancialTransactionStatus,
   deleteFinancialTransaction,
@@ -95,8 +95,7 @@ export function createFinancialRouter({ authenticateToken, isFinancialModuleEnab
   const router = Router();
 
   router.get('/api/financial/transactions', authenticateToken, requireFinancialModule(isFinancialModuleEnabled), requireRole('manager'), asyncHandler(async (req: AuthenticatedRequest, res) => {
-    const transactions = await listFinancialTransactions(tenantOf(req));
-    res.json({ transactions });
+    res.json(await listFinancialTransactionSnapshot(tenantOf(req)));
   }));
 
   router.post('/api/financial/transactions', authenticateToken, requireFinancialModule(isFinancialModuleEnabled), requireRole('manager'), asyncHandler(async (req: AuthenticatedRequest, res) => {
