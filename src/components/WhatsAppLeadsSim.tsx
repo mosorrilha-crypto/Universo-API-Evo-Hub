@@ -44,6 +44,7 @@ import {
   Wallet,
   Volume2,
   Paperclip,
+  Check,
   CheckCheck,
   Bot,
   IdCard,
@@ -2023,6 +2024,24 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
       // sinal à parte, não liga a nenhuma mudança de mensagem por si só —
       // ver aiReplyStatusByPhone acima.
       source.onmessage = (event) => {
+        let payload;
+        try { payload = JSON.parse(event.data); } catch { return; }
+        const delivery = payload?.messageDelivery;
+        if (delivery) {
+          const rank = { submitted: 1, failed: 2, delivered: 3, read: 4 } as const;
+          const status = delivery.status as keyof typeof rank;
+          const phone = payload?.phone;
+          if (typeof phone !== 'string' || typeof delivery.id !== 'string' || !Object.hasOwn(rank, status)) return;
+          if (getTenantOverride() !== tenantOverride || activeTenantIdRef.current !== requestTenantId) return;
+          setLeads(prev => prev.map(lead => {
+            if (lead.phone !== phone || lead.id !== `real-${phone}`) return lead;
+            const messages = lead.messages || [];
+            if (!messages.some(msg => msg.id === delivery.id && msg.sender === 'agent')) return lead;
+            return { ...lead, messages: messages.map(msg => msg.id === delivery.id && msg.sender === 'agent'
+              && (!msg.deliveryStatus || rank[status] > rank[msg.deliveryStatus]) ? { ...msg, deliveryStatus: status } : msg) };
+          }));
+          return;
+        }
         // Achado real de consumo de egress do Supabase (01/09/2026): cada
         // evento SSE (inclusive um simples "entregue"/"lida", sem nenhuma
         // mudança visível na lista) disparava um GET /api/conversations
@@ -2036,7 +2055,6 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
         if (fetchConversationsDebounceRef.current) clearTimeout(fetchConversationsDebounceRef.current);
         fetchConversationsDebounceRef.current = setTimeout(fetchRealConversations, 400);
         try {
-          const payload = JSON.parse(event.data);
           const phone: string | undefined = payload?.phone;
           if (phone && phone === activeLeadPhoneRef.current) {
             void loadNewerMessages(phone, `real-${phone}`);
@@ -2691,6 +2709,10 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
       setManualAppointmentError('Informe a duração (minutos) do serviço personalizado.');
       return;
     }
+    if (manualPaymentReceived && (!Number.isFinite(Number(manualPaymentAmountReceived)) || Number(manualPaymentAmountReceived) <= 0)) {
+      setManualAppointmentError('Informe o valor efetivamente recebido no comprovante.');
+      return;
+    }
     setIsCreatingManualAppointment(true);
     setManualAppointmentError(null);
     setManualConflictingEvent(null);
@@ -2751,6 +2773,10 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   // aprovar um comprovante, só sem botão próprio no painel até aqui.
   const handleLinkConflictingAppointment = async () => {
     if (!selectedLead?.phone || !manualConflictingEvent) return;
+    if (manualPaymentReceived && (!Number.isFinite(Number(manualPaymentAmountReceived)) || Number(manualPaymentAmountReceived) <= 0)) {
+      setManualAppointmentError('Informe o valor efetivamente recebido no comprovante.');
+      return;
+    }
     setIsLinkingConflictingAppointment(true);
     setManualAppointmentError(null);
     try {
@@ -3564,10 +3590,12 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json().catch(() => null);
       const realMessages: ChatMessage[] = data?.conversation?.messages || [];
-      // A mensagem que acabamos de mandar é sempre a última com
-      // sentBy === 'operator' na lista fresca devolvida pelo servidor —
-      // recordOutgoingMessage já gravou e releu a conversa antes de responder.
-      const realMessage = [...realMessages].reverse().find((m) => m.sentBy === 'operator');
+      const sentId = data?.sentMessageIds?.[0];
+      // A resposta atual identifica a bolha exata, inclusive com dois operadores.
+      // Compatibilidade temporária com servidores anteriores ao deploy.
+      const realMessage = typeof sentId === 'string'
+        ? realMessages.find(m => m.id === sentId)
+        : [...realMessages].reverse().find(m => m.sentBy === 'operator' && m.text === text);
       if (realMessage) {
         setLeads((prev) => prev.map((l) => {
           if (l.id !== leadId) return l;
@@ -3593,7 +3621,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
       }
     } catch (err) {
       console.error('Falha ao enviar mensagem real via WhatsApp:', err);
-      markMessageFailed(leadId, messageId, 'Falha ao enviar a mensagem pro cliente — ele NÃO recebeu. Tente reenviar.');
+      markMessageFailed(leadId, messageId, 'Não foi possível confirmar o envio. Confira a conversa antes de tentar novamente.');
     }
   };
 
@@ -6067,11 +6095,17 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                             derivada de msg.sentBy === 'operator') — removido, o
                             cabeçalho agora já identifica o operador específico. */}
                         {msg.timestamp}
-                        {!isLead && (msg.sendFailed ? (
-                          <AlertCircle className="w-3.5 h-3.5 text-rose-400" />
-                        ) : (
-                          <CheckCheck className="w-3.5 h-3.5 text-[#53bdeb]" />
-                        ))}
+                        {!isLead && (msg.deliveryStatus === 'failed' ? (
+                          <AlertCircle className="w-3.5 h-3.5 text-rose-400" aria-label={isSpanish ? 'Fallo en la entrega' : 'Falha na entrega'} />
+                        ) : msg.sendFailed ? (
+                          <AlertCircle className="w-3.5 h-3.5 text-amber-400" aria-label={isSpanish ? 'Envío sin confirmar' : 'Envio não confirmado'} />
+                        ) : msg.deliveryStatus === 'read' ? (
+                          <CheckCheck className="w-3.5 h-3.5 text-[#53bdeb]" aria-label={isSpanish ? 'Leído' : 'Lida'} />
+                        ) : msg.deliveryStatus === 'delivered' ? (
+                          <CheckCheck className="w-3.5 h-3.5 opacity-80" aria-label={isSpanish ? 'Entregado' : 'Entregue'} />
+                        ) : msg.deliveryStatus === 'submitted' ? (
+                          <Check className="w-3.5 h-3.5 opacity-80" aria-label={isSpanish ? 'Enviado, entrega sin confirmar' : 'Enviada, entrega não confirmada'} />
+                        ) : <span className="opacity-70" aria-label={isSpanish ? 'Entrega sin confirmar' : 'Entrega não confirmada'}>·</span>)}
                       </span>
                     );
                     return (
@@ -6935,7 +6969,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                           não um popover ancorado: um popover de largura fixa
                           poderia estourar a tela já que este ícone pode cair
                           em qualquer coluna da grade, inclusive a última). */}
-                      {(selectedLead as any)?.isReal && knowledgeBase.products.some((p) => p.exampleImageBase64) && renderToolTile({
+                      {(selectedLead as any)?.isReal && knowledgeBase.products.some((p) => p.exampleImageId || p.exampleImageBase64) && renderToolTile({
                         key: 'attach-example-photo',
                         icon: <ImageIcon className="h-5 w-5" />,
                         label: isSpanish ? 'Foto de ejemplo' : 'Foto de exemplo',
@@ -6953,7 +6987,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
 
                     {expandedExampleMedia === 'photo' && (
                       <div className="mt-3 space-y-1">
-                        {knowledgeBase.products.filter((p) => p.exampleImageBase64).map((p) => (
+                        {knowledgeBase.products.filter((p) => p.exampleImageId || p.exampleImageBase64).map((p) => (
                           <button
                             key={p.id}
                             type="button"

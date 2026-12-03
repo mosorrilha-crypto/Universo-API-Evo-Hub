@@ -11,6 +11,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgendaFinanceiroCenter } from '../AgendaFinanceiroCenter';
+import { toAgendaWallClock } from '../../lib/agendaWallClock';
 import type { FinancialTransaction, LeadInfo, UserProfile } from '../../types';
 
 vi.mock('../../contexts/AppPreferencesContext', () => ({
@@ -46,7 +47,7 @@ beforeEach(() => {
 
 describe('AgendaFinanceiroCenter — dia com 2+ compromissos na visão de Mês', () => {
   it('mostra a lista de compromissos do dia selecionado (hoje, já selecionado por padrão) e abre a edição ao clicar', async () => {
-    const today = new Date();
+    const today = new Date(`${toAgendaWallClock(new Date()).slice(0, 10)}T12:00:00`);
     const startA = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 9, 0, 0).toISOString();
     const startB = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 15, 0, 0).toISOString();
     api.apiFetch.mockResolvedValue({
@@ -73,7 +74,7 @@ describe('AgendaFinanceiroCenter — dia com 2+ compromissos na visão de Mês',
   });
 
   it('dia com 0 ou 1 compromisso continua funcionando como antes (sem a lista extra)', async () => {
-    const today = new Date();
+    const today = new Date(`${toAgendaWallClock(new Date()).slice(0, 10)}T12:00:00`);
     const startIso = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 10, 0, 0).toISOString();
     api.apiFetch.mockResolvedValue({
       ok: true,

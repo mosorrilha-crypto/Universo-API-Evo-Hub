@@ -50,6 +50,7 @@ beforeAll(async () => {
       metaPhoneNumberId: 'pn-1',
       getAi: () => fakeAi as any,
       isAgendaModuleEnabled: async () => true,
+      isFinancialModuleEnabled: async () => true,
     })
   );
   await new Promise<void>((resolve) => {
@@ -138,18 +139,50 @@ describe('POST /api/escalations/:id/resolve-payment', () => {
     const res = await fetch(`${baseUrl}/api/escalations/esc-1/resolve-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: PHONE, status: 'verified' }),
+      body: JSON.stringify({ phone: PHONE, status: 'verified', amountReceived: 50000, totalAmount: 550000 }),
     });
     expect(res.status).toBe(200);
     const data = await res.json();
 
     expect(data.appointment.paymentStatus).toBe('verified');
+    expect(data.payment).toEqual({ amountReceived: 50000, totalAmount: 550000, remainingAmount: 500000 });
+    expect(supabase.__tables.financial_transactions[0]).toMatchObject({ amount: 50000, appointment_total_amount: 550000, status: 'pago' });
     expect(data.outcome).toBeNull();
     expect(data.escalation.resolved).toBe(true);
     expect(fakeAi.models.generateContent).not.toHaveBeenCalled();
 
     const apptRow = supabase.__tables.appointments.find((a: any) => a.phone === PHONE);
     expect(apptRow.payment_verified_by).toBe('op-1');
+  });
+
+  it('usa a cobrança em aberto como total, e não altera a baixa quando o mesmo card é reapresentado', async () => {
+    seed({ leadMessageAgoMs: null });
+    supabase.__tables.financial_transactions = [{
+      id: 'pending-1', tenant_id: TENANT_ID, source_ref: 'apt:evt-1',
+      amount: 550000, status: 'pendente', lead_phone: PHONE,
+    }];
+    const approve = (amountReceived: number) => fetch(`${baseUrl}/api/escalations/esc-1/resolve-payment`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: PHONE, status: 'verified', amountReceived }),
+    });
+    const first = await approve(50000);
+    expect(first.status).toBe(200);
+    expect((await first.json()).payment).toEqual({ amountReceived: 50000, totalAmount: 550000, remainingAmount: 500000 });
+    expect((await approve(550000)).status).toBe(409);
+    expect(supabase.__tables.financial_transactions).toEqual([expect.objectContaining({
+      id: 'pending-1', amount: 50000, appointment_total_amount: 550000, status: 'pago',
+    })]);
+  });
+
+  it('recusa aprovação sem valor e não usa o total para fabricar receita', async () => {
+    seed({ leadMessageAgoMs: null });
+    const result = await fetch(`${baseUrl}/api/escalations/esc-1/resolve-payment`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: PHONE, status: 'verified', totalAmount: 550000 }),
+    });
+    expect(result.status).toBe(400);
+    expect(supabase.__tables.appointments[0].payment_status).toBe('pending_verification');
+    expect(supabase.__tables.financial_transactions || []).toHaveLength(0);
   });
 
   it('rejeita com motivo dentro da janela de 24h: marca rejeitado, avisa o cliente de imediato e resolve o card', async () => {
@@ -201,7 +234,7 @@ describe('POST /api/escalations/:id/resolve-payment', () => {
     const res = await fetch(`${baseUrl}/api/escalations/esc-1/resolve-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'verified' }),
+      body: JSON.stringify({ status: 'verified', overrideAmount: 50000 }),
     });
     expect(res.status).toBe(400);
   });
@@ -221,7 +254,7 @@ describe('POST /api/escalations/:id/resolve-payment', () => {
     const res = await fetch(`${baseUrl}/api/escalations/esc-1/resolve-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: PHONE, status: 'verified' }),
+      body: JSON.stringify({ phone: PHONE, status: 'verified', amountReceived: 50000 }),
     });
     expect(res.status).toBe(404);
   });
@@ -231,7 +264,7 @@ describe('POST /api/escalations/:id/resolve-payment', () => {
     const res = await fetch(`${baseUrl}/api/escalations/nao-existe/resolve-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: PHONE, status: 'verified' }),
+      body: JSON.stringify({ phone: PHONE, status: 'verified', amountReceived: 50000 }),
     });
     expect(res.status).toBe(404);
   });

@@ -10,7 +10,10 @@ const resolveKnowledgeBaseImageBinary = vi.fn(async (_url?: string, _key?: strin
   if (legacyBase64) return { buffer: Buffer.from(legacyBase64.replace(/^data:[^;]+;base64,/, ''), 'base64'), mimeType: mimeType || 'image/png' };
   return null;
 });
-vi.mock('../knowledgeBaseImageStore', () => ({ resolveKnowledgeBaseImageBinary }));
+vi.mock('../knowledgeBaseImageStore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../knowledgeBaseImageStore')>()),
+  resolveKnowledgeBaseImageBinary,
+}));
 
 const {
   normalizeSlug,
@@ -178,6 +181,20 @@ describe('publicCatalogStore', () => {
     expect(resolveKnowledgeBaseImageBinary).toHaveBeenCalledWith(
       'https://fake.supabase.co', 'fake-key', 'tenant-1', 'image-storage-product', 'image/png', undefined, 'publicCatalogStore:thumbnail'
     );
+  });
+
+  it('cacheia só a miniatura das referências legadas e mantém a chave escopada por tenant', async () => {
+    resolveKnowledgeBaseImageBinary.mockClear();
+    const imageId = 'legacy-kb-' + 'a'.repeat(64);
+    const item = { name: 'Cejas', price: 'Gs 60.000', exampleImageId: imageId };
+    const ctx = { supabaseUrl: undefined, supabaseKey: undefined, tenantId: 'cache-a' };
+    const [first, second] = await Promise.all([toPublicCatalogProduct(item, 'PYG', ctx), toPublicCatalogProduct(item, 'PYG', ctx)]);
+    expect(first.imageUrl).toMatch(/^data:image\/jpeg;base64,/);
+    expect(first.imageUrl).toBe(second.imageUrl);
+    expect(resolveKnowledgeBaseImageBinary).toHaveBeenCalledTimes(1);
+    expect(resolveKnowledgeBaseImageBinary).toHaveBeenCalledWith(undefined, undefined, 'cache-a', imageId, undefined, undefined, 'publicCatalogStore:thumbnail', 'platform');
+    await toPublicCatalogProduct(item, 'PYG', { ...ctx, tenantId: 'cache-b' });
+    expect(resolveKnowledgeBaseImageBinary).toHaveBeenCalledTimes(2);
   });
 
   it('produto sem foto nenhuma (nem imageId nem Base64) fica sem imageUrl, sem quebrar', async () => {

@@ -17,11 +17,18 @@ export function summarizeFinancialTransactions(
   const income = scoped.filter((transaction) => transaction.entryType !== 'expense');
   const expenses = scoped.filter((transaction) => transaction.entryType === 'expense');
   const received = income.filter((transaction) => transaction.status === 'pago').reduce((total, transaction) => total + transaction.amount, 0);
-  const open = income.filter((transaction) => transaction.status === 'pendente' || transaction.status === 'atrasado').reduce((total, transaction) => total + transaction.amount, 0);
+  const remaining = (transaction: FinancialTransaction) => {
+    if (transaction.status === 'pendente' || transaction.status === 'atrasado') return transaction.amount;
+    if (transaction.status === 'pago' && transaction.verifiedPaymentAt && transaction.appointmentTotalAmount !== undefined) {
+      return Math.max(0, transaction.appointmentTotalAmount - transaction.amount);
+    }
+    return 0;
+  };
+  const open = income.reduce((total, transaction) => total + remaining(transaction), 0);
   const overdue = income.filter((transaction) => transaction.status === 'atrasado').reduce((total, transaction) => total + transaction.amount, 0);
   const spent = expenses.filter((transaction) => transaction.status !== 'cancelado').reduce((total, transaction) => total + transaction.amount, 0);
-  const projectedIncome = income.filter((transaction) => transaction.status !== 'cancelado').reduce((total, transaction) => total + transaction.amount, 0);
-  const pendingCount = income.filter((transaction) => transaction.status === 'pendente' || transaction.status === 'atrasado').length;
+  const projectedIncome = received + open;
+  const pendingCount = income.filter((transaction) => transaction.status === 'pendente' || transaction.status === 'atrasado' || remaining(transaction) > 0).length;
   const incomeCount = income.filter((transaction) => transaction.status !== 'cancelado').length;
   const expenseCount = expenses.filter((transaction) => transaction.status !== 'cancelado').length;
   const collectionRate = projectedIncome > 0 ? received / projectedIncome : null;

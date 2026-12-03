@@ -27,6 +27,7 @@
 import { logStructured } from './structuredLog';
 import { getObjectStorageConfig, putObject, getObject, deleteObject } from './objectStorage';
 import { getLegacySupabaseStorageObject } from './legacySupabaseStorage';
+import { getDb, getPlatformDb } from './db';
 
 /** JPEG/PNG/WebP — os três formatos que a Meta Cloud API aceita direto pra mensagem de imagem do WhatsApp, sem conversão nenhuma (diferente de vídeo, que às vezes precisa de transcode). */
 export const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -51,12 +52,72 @@ export async function uploadKnowledgeBaseImage(
   await putObject(config, storagePath(tenantId, imageId), buffer, mimeType || 'application/octet-stream');
 }
 
+const LEGACY_KB_IMAGE_ID = /^legacy-kb-[a-f0-9]{64}$/;
+type LegacyKbImageId = string & { readonly __legacyKbImage: unique symbol };
+
+export function isLegacyKnowledgeBaseImageRef(id: string | undefined): id is LegacyKbImageId {
+  return !!id && LEGACY_KB_IMAGE_ID.test(id);
+}
+
+async function readLegacyKnowledgeBaseImage(
+  tenantId: string,
+  imageId: string,
+  scope: 'tenant' | 'platform',
+): Promise<{ base64_data: string; mime_type: string } | null> {
+  if (!isLegacyKnowledgeBaseImageRef(imageId)) return null;
+  const db = scope === 'platform' ? getPlatformDb() : getDb();
+  const { data, error } = await db.from('knowledge_base_legacy_images')
+    .select('base64_data,mime_type').eq('tenant_id', tenantId).eq('image_id', imageId).maybeSingle();
+  if (error) throw new Error('Não foi possível recuperar a imagem legada da base de conhecimento.');
+  return data as { base64_data: string; mime_type: string } | null;
+}
+
+/** Use only for the explicit SaaS-admin copy flow. A short image reference
+ * belongs to the source tenant; the old inline data can be re-persisted for
+ * the destination tenant without guessing or bypassing its storage scope. */
+export async function expandLegacyKnowledgeBaseImageReferences<T>(value: T, sourceTenantId: string): Promise<T> {
+  const pendingById = new Map<string, ReturnType<typeof readLegacyKnowledgeBaseImage>>();
+  async function visit(node: unknown): Promise<unknown> {
+    if (Array.isArray(node)) {
+      return Promise.all(node.map(visit));
+    }
+    if (!node || typeof node !== 'object') return node;
+    const result = Object.fromEntries(await Promise.all(Object.entries(node)
+      .map(async ([key, item]) => [key, await visit(item)])));
+    for (const prefix of ['exampleImage', 'beforeImage', 'afterImage', 'image']) {
+      const reference = result[prefix + 'Id'] as string | undefined;
+      if (!isLegacyKnowledgeBaseImageRef(reference)) continue;
+      let pending = pendingById.get(reference);
+      if (!pending) {
+        pending = readLegacyKnowledgeBaseImage(sourceTenantId, reference, 'platform');
+        pendingById.set(reference, pending);
+      }
+      const image = await pending;
+      if (!image) continue;
+      delete result[prefix + 'Id'];
+      result[prefix + 'Base64'] = image.base64_data;
+      result[prefix + 'MimeType'] ||= image.mime_type;
+    }
+    return result;
+  }
+  return await visit(value) as T;
+}
+
 export async function getKnowledgeBaseImage(
   supabaseUrl: string | undefined,
   supabaseKey: string | undefined,
   tenantId: string,
-  imageId: string
+  imageId: string,
+  scope: 'tenant' | 'platform' = 'tenant',
 ): Promise<{ buffer: Buffer; contentType: string } | null> {
+  if (isLegacyKnowledgeBaseImageRef(imageId)) {
+    const image = await readLegacyKnowledgeBaseImage(tenantId, imageId, scope);
+    if (!image) return null;
+    return {
+      buffer: Buffer.from(image.base64_data.replace(/^data:[^;]+;base64,/, ''), 'base64'),
+      contentType: image.mime_type,
+    };
+  }
   const config = getObjectStorageConfig();
   const result = config ? await getObject(config, storagePath(tenantId, imageId)) : null;
   const legacy = result ? null : await getLegacySupabaseStorageObject(supabaseUrl, supabaseKey, storagePath(tenantId, imageId));
@@ -85,10 +146,11 @@ export async function resolveKnowledgeBaseImageBinary(
   imageId: string | undefined,
   mimeType: string | undefined,
   legacyBase64: string | undefined,
-  logOp: string
+  logOp: string,
+  scope: 'tenant' | 'platform' = 'tenant',
 ): Promise<{ buffer: Buffer; mimeType: string } | null> {
   if (imageId) {
-    const image = await getKnowledgeBaseImage(supabaseUrl, supabaseKey, tenantId, imageId);
+    const image = await getKnowledgeBaseImage(supabaseUrl, supabaseKey, tenantId, imageId, scope);
     if (!image) return null;
     return { buffer: image.buffer, mimeType: mimeType || image.contentType };
   }

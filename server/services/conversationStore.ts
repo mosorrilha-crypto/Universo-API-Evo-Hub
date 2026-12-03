@@ -13,6 +13,7 @@ import { isAdsOnlyMode, getAdTriggerMessages, matchesAdTriggerMessage } from './
 import { matchCatalogClickCode, consumeCatalogClick } from './publicCatalogClickStore';
 import { deleteContactAgentMemory } from './contactAgentMemoryStore';
 import { clearPendingFollowUp } from './pendingFollowUpStore';
+import { readDeliveryStatuses, type MessageDeliveryStatus } from './messageDeliveryStore';
 
 /**
  * Reação de emoji a uma mensagem — metadado só do nosso painel (a Meta
@@ -28,6 +29,7 @@ export interface MessageReaction {
 
 export interface StoredMessage {
   id: string;
+  deliveryStatus?: MessageDeliveryStatus;
   sender: 'lead' | 'agent';
   type: 'text' | 'audio' | 'image' | 'file';
   text?: string;
@@ -546,7 +548,7 @@ export async function recordIncomingMessage(
   phoneNumberId?: string,
   mediaStatus?: 'pending' | 'stored' | 'failed',
   mediaSource?: { provider: 'meta' | 'evolution'; ref: Record<string, unknown> }
-): Promise<StoredConversation> {
+): Promise<void> {
   const db = getDb();
   const conv = await getOrCreateConversationRow(tenantId, phone, name, phoneNumberId);
   const id = customId || `wa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -572,7 +574,6 @@ export async function recordIncomingMessage(
   }
   await db.from('conversations').update({ updated_at: new Date().toISOString() }).eq('id', conv.id);
   emitConversationUpdated(tenantId, phone);
-  return (await getConversation(tenantId, phone))!;
 }
 
 export async function updateMessageMediaStatus(
@@ -635,6 +636,24 @@ export async function recordOutgoingMessage(
       operator_name: sentBy === 'operator' ? operatorName || null : null,
       ...(message.type === 'image' || message.type === 'file' ? { media_status: mediaStatus || 'stored', media_updated_at: new Date().toISOString() } : {}),
     });
+  if (error?.code === '23505' && customId?.startsWith('evo:') && message.type === 'text') {
+    // The provider's fromMe echo can win the race with the send response.
+    // Reconcile only the exact same outgoing text in this tenant/conversation.
+    const { data: existing, error: lookupError } = await db.from('messages')
+      .select('id,type,text,sender,sent_by,operator_name')
+      .eq('tenant_id', tenantId).eq('conversation_id', conv.id).eq('id', id).maybeSingle();
+    if (!lookupError && existing?.sender === 'agent' && existing?.type === message.type && existing?.text === (message.text ?? null)) {
+      if (sentBy !== 'operator' || operatorName) {
+        const { error: updateError } = await db.from('messages')
+          .update({ sent_by: sentBy, operator_name: sentBy === 'operator' ? operatorName || null : null })
+          .eq('tenant_id', tenantId).eq('conversation_id', conv.id).eq('id', id);
+        if (updateError) throw new Error('Não foi possível reconciliar o registro da mensagem enviada.');
+        emitConversationUpdated(tenantId, phone);
+      }
+      if (sentBy === 'operator' && operatorName) clearPendingFollowUp(tenantId, phone, 'customer_reply').catch(() => {});
+      return (await getConversation(tenantId, phone))!;
+    }
+  }
   if (error) {
     // Mesmo bug do recordIncomingMessage (ver comentário lá): engolir o erro
     // aqui faz o chamador (ex: triggerAutoReply em webhooks.ts) achar que a
@@ -650,7 +669,10 @@ export async function recordOutgoingMessage(
   // sucesso) — só pra tenant conectado via Evolution API o eco fromMe:true
   // chega de volta; pra Meta essa marca simplesmente nunca é
   // consumida e expira sozinha (sem custo real). Ver outboundEchoTracker.ts.
-  registerPendingEcho(tenantId, phone, message.type, message.type === 'text' ? message.text : undefined).catch(() => {});
+  // A namespaced Evolution ID already reconciles the echo exactly.
+  if (!customId?.startsWith('evo:')) {
+    registerPendingEcho(tenantId, phone, message.type, message.type === 'text' ? message.text : undefined).catch(() => {});
+  }
   // TASK-0423 — achado real (tenant Monique, conversa com Ruth Gonzalez,
   // 16/09/2026): um operador respondeu manualmente pelo painel (19:35) a um
   // cliente com uma pendência de reengajamento 'customer_reply' aberta, mas
@@ -891,8 +913,14 @@ export async function getConversationPhoneNumberId(tenantId: string, phone: stri
   return data?.phone_number_id ?? null;
 }
 
-export async function getConversation(tenantId: string, phone: string): Promise<StoredConversation | undefined> {
+export function getConversation(tenantId: string, phone: string): Promise<StoredConversation | undefined>;
+export function getConversation(tenantId: string, phone: string, options: { onlyName: true }): Promise<Pick<StoredConversation, 'name'> | undefined>;
+export async function getConversation(tenantId: string, phone: string, options?: { onlyName: true }): Promise<StoredConversation | Pick<StoredConversation, 'name'> | undefined> {
   const db = getDb();
+  if (options?.onlyName) {
+    const { data } = await db.from('conversations').select('name').eq('tenant_id', tenantId).eq('phone', phone).maybeSingle();
+    return data ? { name: data.name || undefined } : undefined;
+  }
   const { data } = await db
     .from('conversations')
     .select(CONVERSATION_WITH_MESSAGES)
@@ -1009,7 +1037,13 @@ export async function getConversationMessagesPage(
   const rows = (data || []) as MessageRow[];
   const page = rows.slice(0, limit);
   if (!forward) page.reverse();
-  return { messages: toStoredMessages(page), hasMore: !forward && rows.length > limit };
+  const messages = toStoredMessages(page);
+  const delivery = await readDeliveryStatuses(tenantId, phone, messages.filter(m => m.sender === 'agent').map(m => m.id));
+  for (const message of messages) {
+    const status = delivery.get(message.id);
+    if (status && message.sender === 'agent') message.deliveryStatus = status;
+  }
+  return { messages, hasMore: !forward && rows.length > limit };
 }
 
 /**

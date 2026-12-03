@@ -1,13 +1,4 @@
-/**
- * Achado real em produção (19/08/2026, pedido direto do dono do produto): o
- * fluxo real de venda (WhatsApp → agendamento → comprovante aprovado) e o
- * Financeiro eram dois sistemas paralelos — confirmar um pagamento só
- * atualizava o agendamento, nunca virava um registro financeiro. Este teste
- * trava a ligação nova: aprovar um comprovante (verify-payment) precisa
- * criar uma financial_transaction de verdade, com o preço resolvido da Base
- * de Conhecimento pelo nome do serviço, sem nunca inventar valor pra
- * serviço fora do catálogo.
- */
+/** Comprovante aprovado registra o valor conferido; nunca supõe receita pelo catálogo. */
 import express from 'express';
 import type { Server } from 'http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -77,11 +68,11 @@ describe('POST /api/conversations/:phone/verify-payment — cria transação fin
     seed([{ name: 'Microlips', price: 'Gs 500.000', priceAmount: 500000 }]);
   });
 
-  it('cria a transação com o valor real do catálogo quando o serviço bate com um produto', async () => {
+  it('registra só o recebido e mantém o total acordado separado', async () => {
     const res = await fetch(`${baseUrl}/api/conversations/${PHONE}/verify-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'verified' }),
+      body: JSON.stringify({ status: 'verified', overrideAmount: 50000, totalAmount: 550000 }),
     });
     expect(res.status).toBe(200);
 
@@ -91,25 +82,26 @@ describe('POST /api/conversations/:phone/verify-payment — cria transação fin
       tenant_id: TENANT_ID,
       lead_phone: PHONE,
       product_name: 'Microlips',
-      amount: 500000,
+      amount: 50000,
+      appointment_total_amount: 550000,
       payment_method: 'Transferência Bancária',
       status: 'pago',
       source_ref: 'apt:evt-1',
     });
   });
 
-  it('nunca inventa valor pra serviço que não bate com nenhum produto do catálogo (amount 0)', async () => {
+  it('não usa o catálogo nem inventa valor quando falta o montante recebido', async () => {
     seed([{ name: 'Outro Serviço Qualquer', price: 'Gs 100.000', priceAmount: 100000 }]);
     const res = await fetch(`${baseUrl}/api/conversations/${PHONE}/verify-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: 'verified' }),
     });
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(400);
 
-    const rows = (supabase as any).__tables.financial_transactions;
-    expect(rows).toHaveLength(1);
-    expect(rows[0].amount).toBe(0);
+    const rows = supabase.__tables.financial_transactions || [];
+    expect(rows).toHaveLength(0);
+    expect(supabase.__tables.appointments[0].payment_status).toBe('pending_verification');
   });
 
   it('não cria nenhuma transação quando o pagamento é rejeitado', async () => {
@@ -140,17 +132,16 @@ describe('POST /api/conversations/:phone/verify-payment — cria transação fin
     expect(rows[0].amount).toBe(350000);
   });
 
-  it('overrideAmount inválido (negativo, zero, não-número) é ignorado — comportamento idêntico ao de sempre (preço do catálogo)', async () => {
+  it('overrideAmount inválido é rejeitado antes de tocar no pagamento', async () => {
     const res = await fetch(`${baseUrl}/api/conversations/${PHONE}/verify-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: 'verified', overrideAmount: -10 }),
     });
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(400);
 
-    const rows = (supabase as any).__tables.financial_transactions;
-    expect(rows).toHaveLength(1);
-    expect(rows[0].amount).toBe(500000);
+    const rows = supabase.__tables.financial_transactions || [];
+    expect(rows).toHaveLength(0);
   });
 });
 
@@ -169,7 +160,7 @@ describe('POST /api/conversations/:phone/verify-payment — avança o lead pro e
     const res = await fetch(`${baseUrl}/api/conversations/${PHONE}/verify-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'verified' }),
+      body: JSON.stringify({ status: 'verified', overrideAmount: 50000 }),
     });
     expect(res.status).toBe(200);
 
@@ -186,7 +177,7 @@ describe('POST /api/conversations/:phone/verify-payment — avança o lead pro e
     const res = await fetch(`${baseUrl}/api/conversations/${PHONE}/verify-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'verified' }),
+      body: JSON.stringify({ status: 'verified', overrideAmount: 50000 }),
     });
     expect(res.status).toBe(200);
 
@@ -210,14 +201,14 @@ describe('POST /api/conversations/:phone/verify-payment — avança o lead pro e
     const first = await fetch(`${baseUrl}/api/conversations/${PHONE}/verify-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'verified' }),
+      body: JSON.stringify({ status: 'verified', overrideAmount: 50000 }),
     });
     expect(first.status).toBe(200);
 
     const second = await fetch(`${baseUrl}/api/conversations/${PHONE}/verify-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'verified' }),
+      body: JSON.stringify({ status: 'verified', overrideAmount: 50000 }),
     });
     expect(second.status).toBe(200);
 

@@ -17,6 +17,9 @@ export interface FinancialTransactionRecord {
   leadPhone: string;
   productName: string;
   amount: number;
+  /** Total acordado no atendimento, separado do valor do comprovante. */
+  appointmentTotalAmount?: number;
+  verifiedPaymentAt?: string;
   paymentMethod: PaymentMethod;
   status: PaymentStatus;
   date: string;
@@ -53,6 +56,8 @@ type FinancialTransactionRow = {
   lead_phone: string;
   product_name: string;
   amount: number;
+  appointment_total_amount: number | null;
+  verified_payment_at: string | null;
   payment_method: PaymentMethod;
   status: PaymentStatus;
   date: string;
@@ -71,7 +76,7 @@ type FinancialTransactionRow = {
 };
 
 const FINANCIAL_TRANSACTION_COLUMNS =
-  'id, lead_id, lead_name, lead_phone, product_name, amount, payment_method, status, date, operator_name, channel, pix_qr_code, payment_link_url, source_ref, entry_type, category_id, account_id, notes, linked_appointment_event_id, linked_appointment_summary, linked_appointment_start_iso';
+  'id, lead_id, lead_name, lead_phone, product_name, amount, appointment_total_amount, verified_payment_at, payment_method, status, date, operator_name, channel, pix_qr_code, payment_link_url, source_ref, entry_type, category_id, account_id, notes, linked_appointment_event_id, linked_appointment_summary, linked_appointment_start_iso';
 
 function toFinancialTransactionRecord(row: FinancialTransactionRow): FinancialTransactionRecord {
   return {
@@ -81,6 +86,8 @@ function toFinancialTransactionRecord(row: FinancialTransactionRow): FinancialTr
     leadPhone: row.lead_phone,
     productName: row.product_name,
     amount: row.amount,
+    appointmentTotalAmount: row.appointment_total_amount ?? undefined,
+    verifiedPaymentAt: row.verified_payment_at ?? undefined,
     paymentMethod: row.payment_method,
     status: row.status,
     date: row.date,
@@ -118,6 +125,9 @@ export interface CreateFinancialTransactionInput {
   leadPhone: string;
   productName: string;
   amount: number;
+  /** Total acordado no atendimento, separado do valor do comprovante. */
+  appointmentTotalAmount?: number;
+  verifiedPaymentAt?: string;
   paymentMethod: PaymentMethod;
   status: PaymentStatus;
   date: string;
@@ -160,6 +170,8 @@ export async function createFinancialTransaction(
       lead_phone: input.leadPhone,
       product_name: input.productName,
       amount: input.amount,
+      appointment_total_amount: input.appointmentTotalAmount,
+      verified_payment_at: input.verifiedPaymentAt,
       payment_method: input.paymentMethod,
       status: input.status,
       date: input.date,
@@ -239,4 +251,33 @@ export async function listFinancialTransactionsBySourceRefs(tenantId: string, so
     .in('source_ref', sourceRefs);
   if (error) throw error;
   return (data as FinancialTransactionRow[]).map(toFinancialTransactionRecord);
+}
+
+/** Confirma apenas uma cobrança ainda em aberto; nunca altera uma baixa anterior. */
+export async function confirmPendingAppointmentTransaction(
+  tenantId: string,
+  sourceRef: string,
+  amountReceived: number,
+  totalAmount: number | undefined,
+  verifiedAt: string,
+): Promise<FinancialTransactionRecord | null> {
+  const db = getDb();
+  const { data, error } = await db
+    .from('financial_transactions')
+    .update({
+      amount: amountReceived,
+      appointment_total_amount: totalAmount ?? null,
+      verified_payment_at: verifiedAt,
+      date: verifiedAt,
+      status: 'pago',
+      updated_at: verifiedAt,
+    })
+    .eq('tenant_id', tenantId)
+    .eq('source_ref', sourceRef)
+    .is('verified_payment_at', null)
+    .in('status', ['pendente', 'atrasado'])
+    .select(FINANCIAL_TRANSACTION_COLUMNS)
+    .maybeSingle();
+  if (error) throw error;
+  return data ? toFinancialTransactionRecord(data as FinancialTransactionRow) : null;
 }

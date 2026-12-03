@@ -76,7 +76,7 @@ describe('POST /api/conversations/:phone/verify-payment', () => {
     const res = await fetch(`${baseUrl}/api/conversations/595981234567/verify-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'verified' }),
+      body: JSON.stringify({ status: 'verified', overrideAmount: 50000 }),
     });
     expect(res.status).toBe(200);
     const data = await res.json();
@@ -108,7 +108,7 @@ describe('POST /api/conversations/:phone/verify-payment', () => {
     const res = await fetch(`${baseUrl}/api/conversations/000000000/verify-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'verified' }),
+      body: JSON.stringify({ status: 'verified', overrideAmount: 50000 }),
     });
     expect(res.status).toBe(404);
   });

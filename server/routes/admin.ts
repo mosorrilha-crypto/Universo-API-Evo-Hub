@@ -10,6 +10,7 @@ import { recordOperatorImpersonationEvent } from '../services/operatorImpersonat
 import { setEvolutionWebhook } from '../services/evolutionSend';
 import { getGlobalPromptLayerRow, setGlobalPromptLayer } from '../services/globalPromptStore';
 import { getRuntimeKnowledgeBaseForPlatform } from '../services/knowledgeBaseStore';
+import { expandLegacyKnowledgeBaseImageReferences } from '../services/knowledgeBaseImageStore';
 import { isMetaSharedTenant, LEGACY_DEFAULT_TENANT_ID, META_SHARED_TENANT_ID } from '../services/tenantContext';
 import {
   changeTenantSubscription,
@@ -1142,8 +1143,9 @@ export function createAdminRouter({ authenticateToken, supabase, jwtSecret, isPr
   router.get('/api/admin/tenants/:id/knowledge-base', authenticateToken, requireRole('saas_admin'), asyncHandler(async (req: AuthenticatedRequest, res) => {
     // A cópia é um fluxo cross-tenant exclusivo de saas_admin. Usa a mesma
     // publicação vigente do agente para não clonar preços/catálogo defasados.
-    const kb = (await getRuntimeKnowledgeBaseForPlatform(req.params.id)).knowledgeBase;
-    if (!kb) return res.status(404).json({ error: 'Este tenant ainda não tem Base de Conhecimento salva.' });
+    const source = (await getRuntimeKnowledgeBaseForPlatform(req.params.id)).knowledgeBase;
+    if (!source) return res.status(404).json({ error: 'Este tenant ainda não tem Base de Conhecimento salva.' });
+    const kb = await expandLegacyKnowledgeBaseImageReferences(source, req.params.id);
     res.json({
       knowledgeBase: {
         ...kb,

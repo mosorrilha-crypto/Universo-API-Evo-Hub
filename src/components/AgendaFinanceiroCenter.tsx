@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { summarizeFinancialTransactions } from '../lib/agendaFinanceiroMetrics';
+import { getAgendaEventDuration, makeAgendaWallClockInterval, toAgendaWallClock } from '../lib/agendaWallClock';
 import type { AgentProduct, FinancialTransaction, LeadInfo, PaymentMethod, PaymentStatus, RecurringExpense, UserProfile } from '../types';
 import { useAppPreferences } from '../contexts/AppPreferencesContext';
 import { DialogShell, Field, inputClass, PAYMENT_METHODS, TransactionDialog } from './financial/TransactionDialog';
@@ -34,7 +35,7 @@ type CalendarEvent = {
   startIso: string;
   endIso?: string;
   completed?: boolean;
-  payment?: { amount: number; paymentMethod: PaymentMethod; status: PaymentStatus } | null;
+  payment?: { amount: number; paymentMethod: PaymentMethod; status: PaymentStatus; appointmentTotalAmount?: number; verifiedPaymentAt?: string } | null;
 };
 
 type AppointmentDialogState = {
@@ -87,10 +88,6 @@ function dateInputValue(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-function timeInputValue(date: Date) {
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-}
-
 function getApiError(data: unknown, fallback: string) {
   return typeof data === 'object' && data && 'error' in data && typeof data.error === 'string' ? data.error : fallback;
 }
@@ -119,8 +116,9 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
   const isSpanish = language === 'es';
   const displayLocale = isSpanish ? 'es-PY' : 'pt-BR';
   const view = scope;
-  const [calendarDate, setCalendarDate] = useState(() => new Date());
-  const [selectedDate, setSelectedDate] = useState(() => dateInputValue(new Date()));
+  const todayKey = toAgendaWallClock(new Date()).slice(0, 10);
+  const [calendarDate, setCalendarDate] = useState(() => new Date(`${todayKey}T12:00:00`));
+  const [selectedDate, setSelectedDate] = useState(todayKey);
   // Pedido direto do dono do produto (28/08/2026, referência de outro app de
   // agendamentos): seletor Semana/Mês dentro do card do calendário — Semana
   // ganha uma grade nova por horário (linhas finas, dias em colunas), Mês
@@ -184,19 +182,27 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
     return (transactionType === 'all' || entryType === transactionType) && (transactionStatus === 'all' || transaction.status === transactionStatus);
   }), [financial.scoped, transactionStatus, transactionType]);
 
-  const todayAppointments = events.filter((event) => {
-    const eventDate = new Date(event.startIso);
-    const today = new Date();
-    return eventDate.getFullYear() === today.getFullYear() && eventDate.getMonth() === today.getMonth() && eventDate.getDate() === today.getDate() && !event.completed;
-  });
+  const appointmentsByDay = useMemo(() => {
+    const byDay = new Map<string, CalendarEvent[]>();
+    for (const event of events) {
+      const key = toAgendaWallClock(event.startIso).slice(0, 10);
+      const dayAppointments = byDay.get(key) ?? [];
+      dayAppointments.push(event);
+      byDay.set(key, dayAppointments);
+    }
+    return byDay;
+  }, [events]);
+  const todayAppointments = (appointmentsByDay.get(todayKey) ?? []).filter((event) => !event.completed);
   const nextAppointments = events.filter((event) => new Date(event.startIso).getTime() >= Date.now() && !event.completed).sort((a, b) => Date.parse(a.startIso) - Date.parse(b.startIso)).slice(0, 5);
+  const hasUnpaidBalance = (event: CalendarEvent) => Boolean(event.payment?.verifiedPaymentAt &&
+    typeof event.payment.appointmentTotalAmount === 'number' && event.payment.appointmentTotalAmount > event.payment.amount);
   const pendingAppointments = events.filter((event) => (
     // Compromisso ainda não concluído: pendência normal de confirmação/pagamento.
     // Compromisso já concluído: só volta pra fila se sobrou cobrança em aberto
     // (revisão pós-atendimento — mesma prioridade do mapa de processos da Agenda).
     event.completed
-      ? financialModuleEnabled && event.payment != null && event.payment.status !== 'pago'
-      : !financialModuleEnabled || !event.payment || event.payment.status !== 'pago'
+      ? financialModuleEnabled && event.payment != null && (event.payment.status !== 'pago' || hasUnpaidBalance(event))
+      : !financialModuleEnabled || !event.payment || event.payment.status !== 'pago' || hasUnpaidBalance(event)
   )).sort((a, b) => {
     const aPendingPayment = a.payment?.status === 'atrasado' ? 0 : a.payment?.status === 'pendente' ? 1 : 2;
     const bPendingPayment = b.payment?.status === 'atrasado' ? 0 : b.payment?.status === 'pendente' ? 1 : 2;
@@ -224,9 +230,8 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
   const changeMonth = (offset: number) => {
     setCalendarDate((date) => {
       const nextMonth = new Date(date.getFullYear(), date.getMonth() + offset, 1);
-      const today = new Date();
-      const nextSelection = today.getFullYear() === nextMonth.getFullYear() && today.getMonth() === nextMonth.getMonth()
-        ? dateInputValue(today)
+      const nextSelection = todayKey.slice(0, 7) === dateInputValue(nextMonth).slice(0, 7)
+        ? todayKey
         : dateInputValue(nextMonth);
       setSelectedDate(nextSelection);
       return nextMonth;
@@ -291,7 +296,6 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
     }
     const prefix = source === 'ads' ? '[Ads] ' : source === 'referral' ? '[Indicação] ' : source === 'organic' ? '[Orgânico] ' : '[?] ';
     const summary = `${prefix}${service}`;
-    const start = new Date(`${date}T${time}:00`);
     // TASK-0351 (pedido direto): quando o operador escolhe um serviço do
     // catálogo em vez de digitar, a duração real do serviço
     // (`durationMinutes`) substitui a hora fixa de 1h que valia pra
@@ -300,15 +304,16 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
     // padrão de sempre).
     const durationMinutesRaw = Number(form.get('durationMinutes') || 60);
     const durationMinutes = Number.isFinite(durationMinutesRaw) && durationMinutesRaw > 0 ? durationMinutesRaw : 60;
-    const end = new Date(start.getTime() + durationMinutes * 60 * 1000);
+    const { startIso, endIso } = makeAgendaWallClockInterval(date, time, durationMinutes);
     setSubmitting(true);
     try {
       if (isEdit && appointmentDialog!.event) {
         const existing = appointmentDialog!.event;
         await callEventAction(`/api/google-calendar/events/${encodeURIComponent(existing.id)}`, 'PATCH', { summary });
-        const oldStart = new Date(existing.startIso);
-        if (oldStart.getTime() !== start.getTime()) {
-          await callEventAction(`/api/google-calendar/events/${encodeURIComponent(existing.id)}/reschedule`, 'PATCH', { newStartIso: start.toISOString(), newEndIso: end.toISOString() });
+        const startChanged = toAgendaWallClock(existing.startIso).slice(0, 16) !== startIso.slice(0, 16);
+        const endChanged = existing.endIso != null && toAgendaWallClock(existing.endIso).slice(0, 16) !== endIso.slice(0, 16);
+        if (startChanged || endChanged) {
+          await callEventAction(`/api/google-calendar/events/${encodeURIComponent(existing.id)}/reschedule`, 'PATCH', { newStartIso: startIso, newEndIso: endIso });
         }
         // TASK-0270 (pedido direto, "esta cliente foi agendada pelo google
         // como eu posso vincular o agendamento no sistema para aparecer
@@ -322,7 +327,7 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
           await apiFetch(`/api/conversations/${encodeURIComponent(phone)}/link-appointment`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ eventId: existing.id, summary, startIso: start.toISOString().slice(0, 19), endIso: end.toISOString().slice(0, 19) }),
+            body: JSON.stringify({ eventId: existing.id, summary, startIso, endIso }),
           }).then(async (response) => {
             if (!response.ok) {
               const data = await response.json().catch(() => null);
@@ -337,8 +342,8 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             serviceName: summary,
-            startIso: start.toISOString().slice(0, 19),
-            endIso: end.toISOString().slice(0, 19),
+            startIso,
+            endIso,
             notes: clientName ? `Cliente informado na central: ${clientName}` : undefined,
             ...(financialModuleEnabled && Number.isFinite(amount) && amount >= 0 ? { amount } : {}),
           }),
@@ -466,13 +471,10 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
     const daysInMonth = new Date(calendarDate.getFullYear(), calendarDate.getMonth() + 1, 0).getDate();
     return Array.from({ length: daysInMonth }, (_, index) => {
       const day = new Date(calendarDate.getFullYear(), calendarDate.getMonth(), index + 1);
-      const appointments = events.filter((calendarEvent) => {
-        const eventDate = new Date(calendarEvent.startIso);
-        return eventDate.getFullYear() === day.getFullYear() && eventDate.getMonth() === day.getMonth() && eventDate.getDate() === day.getDate();
-      });
+      const appointments = appointmentsByDay.get(dateInputValue(day)) ?? [];
       return { day, appointments };
     });
-  }, [calendarDate, events]);
+  }, [calendarDate, appointmentsByDay]);
 
   // TASK-0292 (pedido direto, print real: "os agendamentos de agosto só
   // aparece no calendário como um número mas eu não consigo ver os dados
@@ -495,15 +497,11 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
     monday.setDate(base.getDate() - ((base.getDay() + 6) % 7));
     return Array.from({ length: 7 }, (_, index) => {
       const day = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + index);
-      const appointments = events
-        .filter((calendarEvent) => {
-          const eventDate = new Date(calendarEvent.startIso);
-          return eventDate.getFullYear() === day.getFullYear() && eventDate.getMonth() === day.getMonth() && eventDate.getDate() === day.getDate();
-        })
+      const appointments = [...(appointmentsByDay.get(dateInputValue(day)) ?? [])]
         .sort((a, b) => Date.parse(a.startIso) - Date.parse(b.startIso));
       return { day, appointments };
     });
-  }, [selectedDate, events]);
+  }, [selectedDate, appointmentsByDay]);
 
   const weekRangeLabel = useMemo(() => {
     const start = weekDays[0].day;
@@ -520,27 +518,26 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
     let endHour = 19;
     weekDays.forEach(({ appointments }) => {
       appointments.forEach((calendarEvent) => {
-        const start = new Date(calendarEvent.startIso);
-        const end = calendarEvent.endIso ? new Date(calendarEvent.endIso) : new Date(start.getTime() + 60 * 60000);
-        startHour = Math.min(startHour, start.getHours());
-        endHour = Math.max(endHour, end.getMinutes() > 0 ? end.getHours() + 1 : end.getHours());
+        const start = new Date(`${toAgendaWallClock(calendarEvent.startIso)}Z`);
+        const end = calendarEvent.endIso ? new Date(`${toAgendaWallClock(calendarEvent.endIso)}Z`) : new Date(start.getTime() + 60 * 60000);
+        startHour = Math.min(startHour, start.getUTCHours());
+        endHour = Math.max(endHour, end.getUTCMinutes() > 0 ? end.getUTCHours() + 1 : end.getUTCHours());
       });
     });
     return { startHour: Math.max(0, startHour), endHour: Math.min(24, Math.max(endHour, startHour + 1)) };
   }, [weekDays]);
 
   const goToToday = () => {
-    const today = new Date();
-    setCalendarDate(new Date(today.getFullYear(), today.getMonth(), 1));
-    setSelectedDate(dateInputValue(today));
+    setCalendarDate(new Date(`${todayKey.slice(0, 7)}-01T12:00:00`));
+    setSelectedDate(todayKey);
   };
 
   const EventCard = ({ calendarEvent, compact = false }: { calendarEvent: CalendarEvent; compact?: boolean }) => (
     <article className={`agenda-financeiro-workspace__event-card group rounded-2xl border border-slate-800 bg-slate-950/55 ${compact ? 'p-2.5' : 'p-4'} transition-colors hover:border-emerald-500/35`}>
       <div className={`flex items-start ${compact ? 'gap-2' : 'gap-3'}`}>
         <div className={`mt-0.5 flex shrink-0 flex-col items-center justify-center rounded-xl border border-emerald-500/20 bg-emerald-500/10 text-emerald-300 ${compact ? 'h-8 w-8' : 'h-10 w-10'}`}>
-          <span className={`font-bold uppercase ${compact ? 'text-[8px]' : 'text-[10px]'}`}>{new Date(calendarEvent.startIso).toLocaleDateString(displayLocale, { weekday: 'short' }).replace('.', '')}</span>
-          <span className={`font-black leading-none ${compact ? 'text-xs' : 'text-sm'}`}>{new Date(calendarEvent.startIso).getDate()}</span>
+          <span className={`font-bold uppercase ${compact ? 'text-[8px]' : 'text-[10px]'}`}>{new Date(`${toAgendaWallClock(calendarEvent.startIso).slice(0, 10)}T12:00:00Z`).toLocaleDateString(displayLocale, { weekday: 'short', timeZone: 'UTC' }).replace('.', '')}</span>
+          <span className={`font-black leading-none ${compact ? 'text-xs' : 'text-sm'}`}>{Number(toAgendaWallClock(calendarEvent.startIso).slice(8, 10))}</span>
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
@@ -552,19 +549,19 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
               {compact ? (
                 <p className="truncate text-xs font-bold text-white">
                   {calendarEvent.summary}
-                  <span className="ml-1.5 font-normal text-slate-400">· {new Date(calendarEvent.startIso).toLocaleTimeString(displayLocale, { hour: '2-digit', minute: '2-digit' })}{calendarEvent.endIso ? `–${new Date(calendarEvent.endIso).toLocaleTimeString(displayLocale, { hour: '2-digit', minute: '2-digit' })}` : ''}</span>
+                  <span className="ml-1.5 font-normal text-slate-400">· {toAgendaWallClock(calendarEvent.startIso).slice(11, 16)}{calendarEvent.endIso ? `–${toAgendaWallClock(calendarEvent.endIso).slice(11, 16)}` : ''}</span>
                 </p>
               ) : (
                 <>
                   <h3 className="truncate text-sm font-bold text-white">{calendarEvent.summary}</h3>
-                  <p className="mt-1 flex items-center gap-1 text-xs text-slate-400"><Clock3 className="h-3.5 w-3.5" />{new Date(calendarEvent.startIso).toLocaleTimeString(displayLocale, { hour: '2-digit', minute: '2-digit' })}{calendarEvent.endIso ? ` — ${new Date(calendarEvent.endIso).toLocaleTimeString(displayLocale, { hour: '2-digit', minute: '2-digit' })}` : ''}</p>
+                  <p className="mt-1 flex items-center gap-1 text-xs text-slate-400"><Clock3 className="h-3.5 w-3.5" />{toAgendaWallClock(calendarEvent.startIso).slice(11, 16)}{calendarEvent.endIso ? ` — ${toAgendaWallClock(calendarEvent.endIso).slice(11, 16)}` : ''}</p>
                 </>
               )}
             </div>
             {calendarEvent.completed && <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />}
           </div>
           <div className={`flex flex-wrap items-center gap-2 ${compact ? 'mt-1.5' : 'mt-3'}`}>
-            {financialModuleEnabled && (calendarEvent.payment ? <button type="button" onClick={() => setPaymentDialog(calendarEvent)} className={`rounded-full border px-2 py-1 text-[10px] font-bold ${statusStyle[calendarEvent.payment.status]}`}>{calendarEvent.payment.status === 'pago' ? (isSpanish ? 'Cobrado' : 'Recebido') : calendarEvent.payment.status === 'atrasado' ? (isSpanish ? 'Atrasado' : 'Em atraso') : (isSpanish ? 'Por cobrar' : 'A receber')} · {formatMoney(calendarEvent.payment.amount)}</button> : <button type="button" onClick={() => setPaymentDialog(calendarEvent)} className="rounded-full border border-dashed border-amber-500/35 px-2 py-1 text-[10px] font-bold text-amber-200 hover:bg-amber-500/10">{isSpanish ? 'Vincular cobro' : 'Vincular cobrança'}</button>)}
+            {financialModuleEnabled && (calendarEvent.payment ? <button type="button" onClick={() => setPaymentDialog(calendarEvent)} className={`rounded-full border px-2 py-1 text-[10px] font-bold ${statusStyle[calendarEvent.payment.status]}`}>{calendarEvent.payment.status === 'pago' ? (isSpanish ? 'Cobrado' : 'Recebido') : calendarEvent.payment.status === 'atrasado' ? (isSpanish ? 'Atrasado' : 'Em atraso') : (isSpanish ? 'Por cobrar' : 'A receber')} · {formatMoney(calendarEvent.payment.amount)}{hasUnpaidBalance(calendarEvent) && ` · ${isSpanish ? 'Saldo' : 'Saldo a receber'}: ${formatMoney(calendarEvent.payment.appointmentTotalAmount! - calendarEvent.payment.amount)}`}</button> : <button type="button" onClick={() => setPaymentDialog(calendarEvent)} className="rounded-full border border-dashed border-amber-500/35 px-2 py-1 text-[10px] font-bold text-amber-200 hover:bg-amber-500/10">{isSpanish ? 'Vincular cobro' : 'Vincular cobrança'}</button>)}
             {/* Achado real (pedido direto, print da Agenda "Hoje" no mobile):
                 o botão de editar/remarcar já existia (abre o mesmo
                 AppointmentDialog em modo 'edit'), mas só aparecia no card
@@ -604,7 +601,6 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
     const ROW_HEIGHT_PX = 48;
     const gridHeight = totalHours * ROW_HEIGHT_PX;
     const hourMarks = Array.from({ length: totalHours }, (_, index) => startHour + index);
-    const todayKey = dateInputValue(new Date());
 
     return (
       <div className="overflow-x-auto">
@@ -638,11 +634,11 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
                       <div key={hour} className="absolute inset-x-0 border-t border-slate-800/40" style={{ top: `${(hour - startHour) * ROW_HEIGHT_PX}px` }} />
                     ))}
                     {appointments.map((calendarEvent) => {
-                      const start = new Date(calendarEvent.startIso);
-                      const end = calendarEvent.endIso ? new Date(calendarEvent.endIso) : new Date(start.getTime() + 60 * 60000);
+                      const start = new Date(`${toAgendaWallClock(calendarEvent.startIso)}Z`);
+                      const end = calendarEvent.endIso ? new Date(`${toAgendaWallClock(calendarEvent.endIso)}Z`) : new Date(start.getTime() + 60 * 60000);
                       const rangeMinutes = totalHours * 60;
-                      const startMinutes = Math.min(rangeMinutes, Math.max(0, (start.getHours() - startHour) * 60 + start.getMinutes()));
-                      const endMinutes = Math.min(rangeMinutes, Math.max(startMinutes, (end.getHours() - startHour) * 60 + end.getMinutes()));
+                      const startMinutes = Math.min(rangeMinutes, Math.max(0, (start.getUTCHours() - startHour) * 60 + start.getUTCMinutes()));
+                      const endMinutes = Math.min(rangeMinutes, Math.max(startMinutes, (end.getUTCHours() - startHour) * 60 + end.getUTCMinutes()));
                       const top = (startMinutes / rangeMinutes) * 100;
                       const height = Math.max(4, ((endMinutes - startMinutes) / rangeMinutes) * 100);
                       return (
@@ -654,7 +650,7 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
                           style={{ top: `${top}%`, height: `${height}%` }}
                         >
                           <span className="block truncate text-[8px] font-bold text-emerald-300 sm:text-[9px]">{calendarEvent.summary.replace(/^\[[^\]]+\]\s*/, '')}</span>
-                          <span className="block truncate text-[7px] text-slate-400 sm:text-[8px]">{start.toLocaleTimeString(displayLocale, { hour: '2-digit', minute: '2-digit' })}</span>
+                          <span className="block truncate text-[7px] text-slate-400 sm:text-[8px]">{start.toISOString().slice(11, 16)}</span>
                         </button>
                       );
                     })}
@@ -753,7 +749,7 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
                 completa a grade com uma borda fina, igual às células com dia. */}
               {Array.from({ length: (new Date(calendarDate.getFullYear(), calendarDate.getMonth(), 1).getDay() + 6) % 7 }, (_, index) => <div key={`blank-${index}`} aria-hidden="true" className="min-h-11 rounded-lg border border-slate-800/40 sm:min-h-12 sm:rounded-xl" />)}{eventDays.map(({ day, appointments }) => {
                 const dayKey = dateInputValue(day);
-                const isToday = dayKey === dateInputValue(new Date());
+                const isToday = dayKey === todayKey;
                 const isSelected = dayKey === selectedDate;
                 return (
                   <button
@@ -829,7 +825,7 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
         {mobileTodayList.length ? mobileTodayList.map((event) => <div key={event.id}><EventCard calendarEvent={event} compact /></div>) : <div className="rounded-xl border border-dashed border-slate-700 px-3 py-8 text-center text-xs text-slate-400">{isSpanish ? 'No hay compromisos próximos.' : 'Nenhum compromisso próximo.'}</div>}
       </section>}
 
-      {view === 'financial' &&<section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 shadow-lg"><div className="mb-5 flex flex-col justify-between gap-4 sm:flex-row sm:items-center"><div><h2 className="font-bold text-white">{isSpanish ? 'Flujo financiero' : 'Fluxo financeiro'}</h2><p className="mt-1 text-xs text-slate-400">{isSpanish ? 'Ingresos vinculados a la agenda, registros manuales y gastos operativos.' : 'Receitas vinculadas à agenda, lançamentos manuais e despesas operacionais.'}</p></div><div className="flex flex-wrap gap-2"><select value={period} onChange={(event) => setPeriod(event.target.value as 'month' | 'all')} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-semibold text-slate-200"><option value="month">{isSpanish ? 'Mes actual' : 'Mês atual'}</option><option value="all">{isSpanish ? 'Todo el historial' : 'Todo histórico'}</option></select><select value={transactionType} onChange={(event) => setTransactionType(event.target.value as 'all' | 'income' | 'expense')} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-semibold text-slate-200"><option value="all">{isSpanish ? 'Todos los tipos' : 'Todos os tipos'}</option><option value="income">{isSpanish ? 'Ingresos' : 'Receitas'}</option><option value="expense">{isSpanish ? 'Gastos' : 'Despesas'}</option></select><select value={transactionStatus} onChange={(event) => setTransactionStatus(event.target.value as PaymentStatus | 'all')} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-semibold text-slate-200"><option value="all">{isSpanish ? 'Todos los estados' : 'Todos os status'}</option>{(['pago', 'pendente', 'atrasado', 'cancelado'] as PaymentStatus[]).map((status) => <option key={status} value={status}>{transactionStatusLabel(status, isSpanish)}</option>)}</select><button type="button" onClick={() => setTransactionDialog('income')} className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/15"><Plus className="mr-1 inline h-3.5 w-3.5" />{isSpanish ? 'Ingreso adicional' : 'Receita avulsa'}</button></div></div><div className="grid grid-cols-2 gap-2 sm:grid-cols-4"><div className="rounded-xl bg-slate-950/45 px-3 py-2"><p className="text-[10px] uppercase tracking-wide text-slate-500">{isSpanish ? 'Previsto' : 'Previsto'}</p><p className="mt-1 text-sm font-black text-slate-200">{formatMoney(financial.projectedIncome)}</p></div><div className="rounded-xl bg-slate-950/45 px-3 py-2"><p className="text-[10px] uppercase tracking-wide text-slate-500">{isSpanish ? 'Ingresos' : 'Receitas'}</p><p className="mt-1 text-sm font-black text-emerald-300">{financial.incomeCount}</p></div><div className="rounded-xl bg-slate-950/45 px-3 py-2"><p className="text-[10px] uppercase tracking-wide text-slate-500">{isSpanish ? 'Por cobrar' : 'A receber'}</p><p className="mt-1 text-sm font-black text-amber-200">{financial.pendingCount}</p></div><div className="rounded-xl bg-slate-950/45 px-3 py-2"><p className="text-[10px] uppercase tracking-wide text-slate-500">{isSpanish ? 'Cobrado' : 'Recebido'}</p><p className="mt-1 text-sm font-black text-sky-200">{financial.collectionRate === null ? '—' : new Intl.NumberFormat(displayLocale, { style: 'percent', maximumFractionDigits: 0 }).format(financial.collectionRate)}</p></div></div><div className="responsive-table-scroll hidden overflow-x-auto sm:block"><table className="w-full min-w-[720px] text-left text-xs"><thead className="border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-500"><tr><th className="pb-3 font-bold">{isSpanish ? 'Fecha' : 'Data'}</th><th className="pb-3 font-bold">{isSpanish ? 'Cliente / descripción' : 'Cliente / descrição'}</th><th className="pb-3 font-bold">{isSpanish ? 'Tipo' : 'Tipo'}</th><th className="pb-3 font-bold">{isSpanish ? 'Estado' : 'Status'}</th><th className="pb-3 text-right font-bold">{isSpanish ? 'Valor' : 'Valor'}</th><th className="pb-3" /></tr></thead><tbody className="divide-y divide-slate-800/80">{visibleTransactions.length ? visibleTransactions.map((transaction) => <tr key={transaction.id} className="transition-colors hover:bg-slate-800/30"><td className="py-3.5 text-slate-400">{new Date(transaction.date).toLocaleDateString(displayLocale)}</td><td className="py-3.5"><p className="font-bold text-slate-200">{transaction.productName}</p><p className="mt-0.5 text-[10px] text-slate-500">{transaction.entryType === 'expense' ? (isSpanish ? 'Gasto operativo' : 'Despesa operacional') : transaction.leadName}</p></td><td className="py-3.5"><span className={`inline-flex items-center gap-1 font-bold ${transaction.entryType === 'expense' ? 'text-rose-300' : 'text-emerald-300'}`}>{transaction.entryType === 'expense' ? <ArrowDownRight className="h-3.5 w-3.5" /> : <ArrowUpRight className="h-3.5 w-3.5" />}{transaction.entryType === 'expense' ? (isSpanish ? 'Gasto' : 'Despesa') : (isSpanish ? 'Ingreso' : 'Receita')}</span></td><td className="py-3.5"><select value={transaction.status} onChange={(event) => onUpdateTransactionStatus(transaction.id, event.target.value as PaymentStatus)} aria-label={`${isSpanish ? 'Estado de' : 'Status de'} ${transaction.productName}`} className={`rounded-full border px-2 py-1 text-[10px] font-bold outline-none ${statusStyle[transaction.status]}`}>{(['pago', 'pendente', 'atrasado', 'cancelado'] as PaymentStatus[]).map((status) => <option key={status} value={status}>{transactionStatusLabel(status, isSpanish)}</option>)}</select></td><td className={`py-3.5 text-right font-black ${transaction.entryType === 'expense' ? 'text-rose-300' : 'text-emerald-300'}`}>{transaction.entryType === 'expense' ? '-' : '+'}{formatMoney(transaction.amount)}</td><td className="py-3.5 text-right"><button type="button" onClick={() => confirmDeleteTransaction(transaction)} className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-500/10 hover:text-rose-300" title={isSpanish ? 'Eliminar registro' : 'Excluir lançamento'}><Trash2 className="h-3.5 w-3.5" /></button></td></tr>) : <tr><td colSpan={6} className="py-10 text-center text-sm text-slate-500">{isSpanish ? 'Todavía no hay registros reales para este filtro.' : 'Ainda não há lançamentos reais para este filtro.'}</td></tr>}</tbody></table></div><div className="space-y-2 sm:hidden">{visibleTransactions.length ? visibleTransactions.map((transaction) => <div key={transaction.id}><FinancialTransactionCard transaction={transaction} currency={currency} displayLocale={displayLocale} isSpanish={isSpanish} onUpdateStatus={onUpdateTransactionStatus} onDelete={() => confirmDeleteTransaction(transaction)} /></div>) : <p className="rounded-xl bg-slate-950/55 p-4 text-center text-xs text-slate-500">{isSpanish ? 'Todavía no hay registros reales para este filtro.' : 'Ainda não há lançamentos reais para este filtro.'}</p>}</div></section>}
+      {view === 'financial' &&<section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 shadow-lg"><div className="mb-5 flex flex-col justify-between gap-4 sm:flex-row sm:items-center"><div><h2 className="font-bold text-white">{isSpanish ? 'Flujo financiero' : 'Fluxo financeiro'}</h2><p className="mt-1 text-xs text-slate-400">{isSpanish ? 'Ingresos vinculados a la agenda, registros manuales y gastos operativos.' : 'Receitas vinculadas à agenda, lançamentos manuais e despesas operacionais.'}</p></div><div className="flex flex-wrap gap-2"><select value={period} onChange={(event) => setPeriod(event.target.value as 'month' | 'all')} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-semibold text-slate-200"><option value="month">{isSpanish ? 'Mes actual' : 'Mês atual'}</option><option value="all">{isSpanish ? 'Todo el historial' : 'Todo histórico'}</option></select><select value={transactionType} onChange={(event) => setTransactionType(event.target.value as 'all' | 'income' | 'expense')} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-semibold text-slate-200"><option value="all">{isSpanish ? 'Todos los tipos' : 'Todos os tipos'}</option><option value="income">{isSpanish ? 'Ingresos' : 'Receitas'}</option><option value="expense">{isSpanish ? 'Gastos' : 'Despesas'}</option></select><select value={transactionStatus} onChange={(event) => setTransactionStatus(event.target.value as PaymentStatus | 'all')} className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-semibold text-slate-200"><option value="all">{isSpanish ? 'Todos los estados' : 'Todos os status'}</option>{(['pago', 'pendente', 'atrasado', 'cancelado'] as PaymentStatus[]).map((status) => <option key={status} value={status}>{transactionStatusLabel(status, isSpanish)}</option>)}</select><button type="button" onClick={() => setTransactionDialog('income')} className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/15"><Plus className="mr-1 inline h-3.5 w-3.5" />{isSpanish ? 'Ingreso adicional' : 'Receita avulsa'}</button></div></div><div className="grid grid-cols-2 gap-2 sm:grid-cols-4"><div className="rounded-xl bg-slate-950/45 px-3 py-2"><p className="text-[10px] uppercase tracking-wide text-slate-500">{isSpanish ? 'Previsto' : 'Previsto'}</p><p className="mt-1 text-sm font-black text-slate-200">{formatMoney(financial.projectedIncome)}</p></div><div className="rounded-xl bg-slate-950/45 px-3 py-2"><p className="text-[10px] uppercase tracking-wide text-slate-500">{isSpanish ? 'Ingresos' : 'Receitas'}</p><p className="mt-1 text-sm font-black text-emerald-300">{financial.incomeCount}</p></div><div className="rounded-xl bg-slate-950/45 px-3 py-2"><p className="text-[10px] uppercase tracking-wide text-slate-500">{isSpanish ? 'Por cobrar' : 'A receber'}</p><p className="mt-1 text-sm font-black text-amber-200">{financial.pendingCount}</p></div><div className="rounded-xl bg-slate-950/45 px-3 py-2"><p className="text-[10px] uppercase tracking-wide text-slate-500">{isSpanish ? 'Cobrado' : 'Recebido'}</p><p className="mt-1 text-sm font-black text-sky-200">{financial.collectionRate === null ? '—' : new Intl.NumberFormat(displayLocale, { style: 'percent', maximumFractionDigits: 0 }).format(financial.collectionRate)}</p></div></div><div className="responsive-table-scroll hidden overflow-x-auto sm:block"><table className="w-full min-w-[720px] text-left text-xs"><thead className="border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-500"><tr><th className="pb-3 font-bold">{isSpanish ? 'Fecha' : 'Data'}</th><th className="pb-3 font-bold">{isSpanish ? 'Cliente / descripción' : 'Cliente / descrição'}</th><th className="pb-3 font-bold">{isSpanish ? 'Tipo' : 'Tipo'}</th><th className="pb-3 font-bold">{isSpanish ? 'Estado' : 'Status'}</th><th className="pb-3 text-right font-bold">{isSpanish ? 'Valor' : 'Valor'}</th><th className="pb-3" /></tr></thead><tbody className="divide-y divide-slate-800/80">{visibleTransactions.length ? visibleTransactions.map((transaction) => <tr key={transaction.id} className="transition-colors hover:bg-slate-800/30"><td className="py-3.5 text-slate-400">{new Date(transaction.date).toLocaleDateString(displayLocale)}</td><td className="py-3.5"><p className="font-bold text-slate-200">{transaction.productName}</p><p className="mt-0.5 text-[10px] text-slate-500">{transaction.entryType === 'expense' ? (isSpanish ? 'Gasto operativo' : 'Despesa operacional') : transaction.leadName}</p></td><td className="py-3.5"><span className={`inline-flex items-center gap-1 font-bold ${transaction.entryType === 'expense' ? 'text-rose-300' : 'text-emerald-300'}`}>{transaction.entryType === 'expense' ? <ArrowDownRight className="h-3.5 w-3.5" /> : <ArrowUpRight className="h-3.5 w-3.5" />}{transaction.entryType === 'expense' ? (isSpanish ? 'Gasto' : 'Despesa') : (isSpanish ? 'Ingreso' : 'Receita')}</span></td><td className="py-3.5"><select value={transaction.status} onChange={(event) => onUpdateTransactionStatus(transaction.id, event.target.value as PaymentStatus)} aria-label={`${isSpanish ? 'Estado de' : 'Status de'} ${transaction.productName}`} className={`rounded-full border px-2 py-1 text-[10px] font-bold outline-none ${statusStyle[transaction.status]}`}>{(['pago', 'pendente', 'atrasado', 'cancelado'] as PaymentStatus[]).map((status) => <option key={status} value={status}>{transactionStatusLabel(status, isSpanish)}</option>)}</select></td><td className={`py-3.5 text-right font-black ${transaction.entryType === 'expense' ? 'text-rose-300' : 'text-emerald-300'}`}>{transaction.entryType === 'expense' ? '-' : '+'}{formatMoney(transaction.amount)}{transaction.verifiedPaymentAt && <p className="mt-1 text-[10px] font-medium text-amber-200">{transaction.appointmentTotalAmount === undefined ? (isSpanish ? 'Saldo sin calcular' : 'Saldo não calculado') : `${isSpanish ? 'Saldo' : 'Saldo a receber'}: ${formatMoney(Math.max(0, transaction.appointmentTotalAmount - transaction.amount))}`}</p>}</td><td className="py-3.5 text-right"><button type="button" onClick={() => confirmDeleteTransaction(transaction)} className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-500/10 hover:text-rose-300" title={isSpanish ? 'Eliminar registro' : 'Excluir lançamento'}><Trash2 className="h-3.5 w-3.5" /></button></td></tr>) : <tr><td colSpan={6} className="py-10 text-center text-sm text-slate-500">{isSpanish ? 'Todavía no hay registros reales para este filtro.' : 'Ainda não há lançamentos reais para este filtro.'}</td></tr>}</tbody></table></div><div className="space-y-2 sm:hidden">{visibleTransactions.length ? visibleTransactions.map((transaction) => <div key={transaction.id}><FinancialTransactionCard transaction={transaction} currency={currency} displayLocale={displayLocale} isSpanish={isSpanish} onUpdateStatus={onUpdateTransactionStatus} onDelete={() => confirmDeleteTransaction(transaction)} /></div>) : <p className="rounded-xl bg-slate-950/55 p-4 text-center text-xs text-slate-500">{isSpanish ? 'Todavía no hay registros reales para este filtro.' : 'Ainda não há lançamentos reais para este filtro.'}</p>}</div></section>}
 
       {view === 'financial' && onAddRecurringExpense && (
         <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 shadow-lg">
@@ -898,7 +894,7 @@ function transactionStatusLabel(status: PaymentStatus, isSpanish: boolean) {
 function FinancialTransactionCard({ transaction, currency, displayLocale, isSpanish, onUpdateStatus, onDelete }: { transaction: FinancialTransaction; currency: string; displayLocale: string; isSpanish: boolean; onUpdateStatus: (id: string, status: PaymentStatus) => void; onDelete: (id: string) => void }) {
   const isExpense = transaction.entryType === 'expense';
   const formatMoney = (amount: number) => new Intl.NumberFormat(displayLocale, { style: 'currency', currency }).format(amount);
-  return <article className="agenda-financeiro-workspace__transaction-card rounded-xl bg-slate-950/55 p-3"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="truncate text-sm font-bold text-slate-200">{transaction.productName}</p><p className="mt-0.5 truncate text-[10px] text-slate-500">{isExpense ? (isSpanish ? 'Gasto operativo' : 'Despesa operacional') : transaction.leadName}</p></div><span className={`shrink-0 text-sm font-black ${isExpense ? 'text-rose-300' : 'text-emerald-300'}`}>{isExpense ? '-' : '+'}{formatMoney(transaction.amount)}</span></div><div className="mt-2 flex items-center justify-between gap-2"><span className="text-[10px] text-slate-500">{new Date(transaction.date).toLocaleDateString(displayLocale)} · {isExpense ? (isSpanish ? 'Gasto' : 'Despesa') : (isSpanish ? 'Ingreso' : 'Receita')}</span><select value={transaction.status} onChange={(event) => onUpdateStatus(transaction.id, event.target.value as PaymentStatus)} aria-label={`${isSpanish ? 'Estado de' : 'Status de'} ${transaction.productName}`} className={`rounded-full border bg-transparent px-2 py-1 text-[10px] font-bold outline-none ${statusStyle[transaction.status]}`}>{(['pago', 'pendente', 'atrasado', 'cancelado'] as PaymentStatus[]).map((status) => <option key={status} value={status}>{transactionStatusLabel(status, isSpanish)}</option>)}</select></div><button type="button" onClick={() => onDelete(transaction.id)} className="mt-2 rounded-lg p-1.5 text-slate-500 hover:bg-rose-500/10 hover:text-rose-300" title={isSpanish ? 'Eliminar registro' : 'Excluir lançamento'}><Trash2 className="h-3.5 w-3.5" /></button></article>;
+  return <article className="agenda-financeiro-workspace__transaction-card rounded-xl bg-slate-950/55 p-3"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="truncate text-sm font-bold text-slate-200">{transaction.productName}</p><p className="mt-0.5 truncate text-[10px] text-slate-500">{isExpense ? (isSpanish ? 'Gasto operativo' : 'Despesa operacional') : transaction.leadName}</p></div><span className={`shrink-0 text-sm font-black ${isExpense ? 'text-rose-300' : 'text-emerald-300'}`}>{isExpense ? '-' : '+'}{formatMoney(transaction.amount)}</span></div>{transaction.verifiedPaymentAt && <p className="mt-1 text-[10px] font-medium text-amber-200">{transaction.appointmentTotalAmount === undefined ? (isSpanish ? 'Saldo sin calcular' : 'Saldo não calculado') : `${isSpanish ? 'Saldo' : 'Saldo a receber'}: ${formatMoney(Math.max(0, transaction.appointmentTotalAmount - transaction.amount))}`}</p>}<div className="mt-2 flex items-center justify-between gap-2"><span className="text-[10px] text-slate-500">{new Date(transaction.date).toLocaleDateString(displayLocale)} · {isExpense ? (isSpanish ? 'Gasto' : 'Despesa') : (isSpanish ? 'Ingreso' : 'Receita')}</span><select value={transaction.status} onChange={(event) => onUpdateStatus(transaction.id, event.target.value as PaymentStatus)} aria-label={`${isSpanish ? 'Estado de' : 'Status de'} ${transaction.productName}`} className={`rounded-full border bg-transparent px-2 py-1 text-[10px] font-bold outline-none ${statusStyle[transaction.status]}`}>{(['pago', 'pendente', 'atrasado', 'cancelado'] as PaymentStatus[]).map((status) => <option key={status} value={status}>{transactionStatusLabel(status, isSpanish)}</option>)}</select></div><button type="button" onClick={() => onDelete(transaction.id)} className="mt-2 rounded-lg p-1.5 text-slate-500 hover:bg-rose-500/10 hover:text-rose-300" title={isSpanish ? 'Eliminar registro' : 'Excluir lançamento'}><Trash2 className="h-3.5 w-3.5" /></button></article>;
 }
 
 function Metric({ icon, label, value, note, tone }: { icon: React.ReactNode; label: string; value: string; note: string; tone: 'emerald' | 'amber' | 'blue' | 'rose' }) {
@@ -907,7 +903,7 @@ function Metric({ icon, label, value, note, tone }: { icon: React.ReactNode; lab
 }
 
 function AppointmentDialog({ dialog, leads, currency, isSpanish, onClose, onSubmit, submitting, catalogProducts = [] }: { dialog: AppointmentDialogState; leads: LeadInfo[]; currency: string; isSpanish: boolean; onClose: () => void; onSubmit: (event: React.FormEvent<HTMLFormElement>) => void; submitting: boolean; catalogProducts?: AgentProduct[] }) {
-  const eventDate = dialog.event ? new Date(dialog.event.startIso) : dialog.initialDate ? new Date(`${dialog.initialDate}T12:00:00`) : new Date();
+  const initialWallClock = dialog.event ? toAgendaWallClock(dialog.event.startIso) : dialog.initialDate ? `${dialog.initialDate}T12:00:00` : toAgendaWallClock(new Date());
   const cleanSummary = dialog.event?.summary.replace(/^\[[^\]]+\]\s*/, '') || '';
   // TASK-0351 (pedido direto): "serviços poderia estar conectado ao
   // catálogo para puxar o valor e tempo de duração" — escolher um item do
@@ -923,7 +919,7 @@ function AppointmentDialog({ dialog, leads, currency, isSpanish, onClose, onSubm
   const [selectedProductId, setSelectedProductId] = useState('');
   const [serviceText, setServiceText] = useState(cleanSummary);
   const [amountText, setAmountText] = useState(String(dialog.event?.payment?.amount ?? ''));
-  const [durationMinutes, setDurationMinutes] = useState(60);
+  const [durationMinutes, setDurationMinutes] = useState(() => dialog.event ? getAgendaEventDuration(dialog.event.startIso, dialog.event.endIso) : 60);
 
   const handleSelectProduct = (productId: string) => {
     setSelectedProductId(productId);
@@ -934,7 +930,7 @@ function AppointmentDialog({ dialog, leads, currency, isSpanish, onClose, onSubm
     setDurationMinutes(product.durationMinutes && product.durationMinutes > 0 ? product.durationMinutes : 60);
   };
 
-  return <DialogShell title={dialog.mode === 'new' ? (isSpanish ? 'Nuevo agendamiento' : 'Novo agendamento') : (isSpanish ? 'Editar agendamiento' : 'Editar agendamento')} description={isSpanish ? 'El servicio, la agenda y el cobro quedan vinculados en el mismo flujo.' : 'O serviço, a agenda e a cobrança ficam vinculados ao mesmo fluxo.'} onClose={onClose}><form onSubmit={onSubmit} className="space-y-4 pt-5">{dialog.mode === 'edit' && <p className="text-[10px] leading-relaxed text-slate-500">{isSpanish ? 'Un evento creado directamente en Google Calendar (fuera de WhatsApp) no aparece en la Ficha del contacto hasta vincularlo aquí a un cliente/teléfono — no crea otro evento ni duplica nada.' : 'Um evento criado direto no Google Calendar (fora do WhatsApp) não aparece na Ficha do contato até ser vinculado aqui a um cliente/telefone — não cria outro evento nem duplica nada.'}</p>}<div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field label={dialog.mode === 'edit' ? (isSpanish ? 'Vincular a un cliente del CRM (opcional)' : 'Vincular a um cliente do CRM (opcional)') : (isSpanish ? 'Cliente del CRM' : 'Cliente do CRM')}><select name="clientId" defaultValue="" className={inputClass}><option value="">{isSpanish ? 'Seleccionar cliente' : 'Selecionar cliente'}</option>{leads.map((lead) => <option key={lead.id} value={lead.id}>{lead.name} · {lead.phone}</option>)}</select></Field><Field label={dialog.mode === 'edit' ? (isSpanish ? 'O vincular por teléfono (opcional)' : 'Ou vincular por telefone (opcional)') : (isSpanish ? 'Teléfono para cliente sin registro' : 'Telefone para cliente avulso')}><input name="clientPhone" placeholder="Ej.: 595 981 123456" className={inputClass} /></Field></div><Field label={isSpanish ? 'Nombre de la clienta (opcional)' : 'Nome do cliente (opcional)'}><input name="clientName" placeholder={isSpanish ? 'Usado para identificar el registro sin cuenta' : 'Usado para identificar o cadastro avulso'} className={inputClass} /></Field>{bookableProducts.length > 0 && <Field label={isSpanish ? 'Servicio del catálogo (opcional)' : 'Serviço do catálogo (opcional)'}><select value={selectedProductId} onChange={(event) => handleSelectProduct(event.target.value)} className={inputClass}><option value="">{isSpanish ? 'Personalizado (escribir abajo)' : 'Personalizado (digitar abaixo)'}</option>{bookableProducts.map((product) => <option key={product.id} value={product.id}>{product.name}{typeof product.priceAmount === 'number' ? ` — ${product.priceAmount}` : ''}</option>)}</select></Field>}<Field label={isSpanish ? 'Servicio' : 'Serviço'}><input name="service" required value={serviceText} onChange={(event) => setServiceText(event.target.value)} placeholder={isSpanish ? 'Ej.: Diseño de cejas' : 'Ex.: Design de sobrancelhas'} className={inputClass} /></Field><input type="hidden" name="durationMinutes" value={durationMinutes} /><div className="grid grid-cols-2 gap-4"><Field label={isSpanish ? 'Fecha' : 'Data'}><input name="date" type="date" required defaultValue={dateInputValue(eventDate)} className={inputClass} /></Field><Field label={isSpanish ? 'Hora' : 'Hora'}><input name="time" type="time" required defaultValue={timeInputValue(eventDate)} className={inputClass} /></Field></div><div className="grid grid-cols-2 gap-4"><Field label={`${isSpanish ? 'Valor del cobro' : 'Valor da cobrança'} (${currency})`}><input name="amount" type="number" min="0" step="0.01" value={amountText} onChange={(event) => setAmountText(event.target.value)} disabled={dialog.mode === 'edit'} placeholder="0" className={inputClass} /></Field><Field label={isSpanish ? 'Origen' : 'Origem'}><select name="source" defaultValue="unknown" className={inputClass}><option value="unknown">{isSpanish ? 'Sin origen identificado' : 'Sem origem identificada'}</option><option value="ads">Ads</option><option value="referral">{isSpanish ? 'Recomendación' : 'Indicação'}</option><option value="organic">{isSpanish ? 'Orgánico' : 'Orgânico'}</option></select></Field></div><button type="submit" disabled={submitting} className="w-full rounded-xl bg-emerald-400 py-3 text-xs font-black text-slate-950 transition-opacity disabled:opacity-50">{submitting ? (isSpanish ? 'Guardando...' : 'Salvando...') : dialog.mode === 'new' ? (isSpanish ? 'Crear agendamiento y cobro' : 'Criar agendamento e cobrança') : (isSpanish ? 'Guardar cambios' : 'Salvar alterações')}</button></form></DialogShell>;
+  return <DialogShell title={dialog.mode === 'new' ? (isSpanish ? 'Nuevo agendamiento' : 'Novo agendamento') : (isSpanish ? 'Editar agendamiento' : 'Editar agendamento')} description={isSpanish ? 'El servicio, la agenda y el cobro quedan vinculados en el mismo flujo.' : 'O serviço, a agenda e a cobrança ficam vinculados ao mesmo fluxo.'} onClose={onClose}><form onSubmit={onSubmit} className="space-y-4 pt-5">{dialog.mode === 'edit' && <p className="text-[10px] leading-relaxed text-slate-500">{isSpanish ? 'Un evento creado directamente en Google Calendar (fuera de WhatsApp) no aparece en la Ficha del contacto hasta vincularlo aquí a un cliente/teléfono — no crea otro evento ni duplica nada.' : 'Um evento criado direto no Google Calendar (fora do WhatsApp) não aparece na Ficha do contato até ser vinculado aqui a um cliente/telefone — não cria outro evento nem duplica nada.'}</p>}<div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field label={dialog.mode === 'edit' ? (isSpanish ? 'Vincular a un cliente del CRM (opcional)' : 'Vincular a um cliente do CRM (opcional)') : (isSpanish ? 'Cliente del CRM' : 'Cliente do CRM')}><select name="clientId" defaultValue="" className={inputClass}><option value="">{isSpanish ? 'Seleccionar cliente' : 'Selecionar cliente'}</option>{leads.map((lead) => <option key={lead.id} value={lead.id}>{lead.name} · {lead.phone}</option>)}</select></Field><Field label={dialog.mode === 'edit' ? (isSpanish ? 'O vincular por teléfono (opcional)' : 'Ou vincular por telefone (opcional)') : (isSpanish ? 'Teléfono para cliente sin registro' : 'Telefone para cliente avulso')}><input name="clientPhone" placeholder="Ej.: 595 981 123456" className={inputClass} /></Field></div><Field label={isSpanish ? 'Nombre de la clienta (opcional)' : 'Nome do cliente (opcional)'}><input name="clientName" placeholder={isSpanish ? 'Usado para identificar el registro sin cuenta' : 'Usado para identificar o cadastro avulso'} className={inputClass} /></Field>{bookableProducts.length > 0 && <Field label={isSpanish ? 'Servicio del catálogo (opcional)' : 'Serviço do catálogo (opcional)'}><select value={selectedProductId} onChange={(event) => handleSelectProduct(event.target.value)} className={inputClass}><option value="">{isSpanish ? 'Personalizado (escribir abajo)' : 'Personalizado (digitar abaixo)'}</option>{bookableProducts.map((product) => <option key={product.id} value={product.id}>{product.name}{typeof product.priceAmount === 'number' ? ` — ${product.priceAmount}` : ''}</option>)}</select></Field>}<Field label={isSpanish ? 'Servicio' : 'Serviço'}><input name="service" required value={serviceText} onChange={(event) => setServiceText(event.target.value)} placeholder={isSpanish ? 'Ej.: Diseño de cejas' : 'Ex.: Design de sobrancelhas'} className={inputClass} /></Field><input type="hidden" name="durationMinutes" value={durationMinutes} /><div className="grid grid-cols-2 gap-4"><Field label={isSpanish ? 'Fecha' : 'Data'}><input name="date" type="date" required defaultValue={initialWallClock.slice(0, 10)} className={inputClass} /></Field><Field label={isSpanish ? 'Hora' : 'Hora'}><input name="time" type="time" required defaultValue={initialWallClock.slice(11, 16)} className={inputClass} /></Field></div><div className="grid grid-cols-2 gap-4"><Field label={`${isSpanish ? 'Valor del cobro' : 'Valor da cobrança'} (${currency})`}><input name="amount" type="number" min="0" step="0.01" value={amountText} onChange={(event) => setAmountText(event.target.value)} disabled={dialog.mode === 'edit'} placeholder="0" className={inputClass} /></Field><Field label={isSpanish ? 'Origen' : 'Origem'}><select name="source" defaultValue="unknown" className={inputClass}><option value="unknown">{isSpanish ? 'Sin origen identificado' : 'Sem origem identificada'}</option><option value="ads">Ads</option><option value="referral">{isSpanish ? 'Recomendación' : 'Indicação'}</option><option value="organic">{isSpanish ? 'Orgánico' : 'Orgânico'}</option></select></Field></div><button type="submit" disabled={submitting} className="w-full rounded-xl bg-emerald-400 py-3 text-xs font-black text-slate-950 transition-opacity disabled:opacity-50">{submitting ? (isSpanish ? 'Guardando...' : 'Salvando...') : dialog.mode === 'new' ? (isSpanish ? 'Crear agendamiento y cobro' : 'Criar agendamento e cobrança') : (isSpanish ? 'Guardar cambios' : 'Salvar alterações')}</button></form></DialogShell>;
 }
 
 function RecurringExpenseDialog({ currency, isSpanish, onClose, onSubmit, submitting }: { currency: string; isSpanish: boolean; onClose: () => void; onSubmit: (event: React.FormEvent<HTMLFormElement>) => void; submitting: boolean }) {

@@ -31,7 +31,6 @@ import {
   getRuntimeKnowledgeBase,
   formatKnowledgeBaseForPrompt,
   findProductMatch,
-  resolveProductAmountByName,
   getKnowledgeBaseDocumentState,
   listKnowledgeBaseDocumentEvents,
   listKnowledgeBaseDocumentStates,
@@ -40,7 +39,8 @@ import {
   saveKnowledgeBaseDocumentDraft,
   KnowledgeBaseDocumentValidationError,
 } from '../services/knowledgeBaseStore';
-import { createFinancialTransaction, updateFinancialTransactionBySourceRef, isDuplicateSourceRefError } from '../services/financialStore';
+import { confirmPendingAppointmentTransaction, createFinancialTransaction, isDuplicateSourceRefError, listFinancialTransactionsBySourceRefs, type FinancialTransactionRecord } from '../services/financialStore';
+import { runExclusiveForTenant } from '../services/perTenantCalendarLock';
 import { upsertCrmLeadState } from '../services/crmStore';
 import { isFinancialModuleEnabledForCurrentTenant } from '../services/financialModuleAccess';
 import { isAgendaModuleEnabledForCurrentTenant } from '../services/agendaModuleAccess';
@@ -52,7 +52,7 @@ import {
 } from '../services/tenantProfileStore';
 import { uploadKnowledgeBaseDocument, getKnowledgeBaseDocument, deleteKnowledgeBaseDocument, extractTextFromDocument } from '../services/knowledgeBaseDocumentStore';
 import { uploadKnowledgeBaseVideo, getKnowledgeBaseVideo, ALLOWED_VIDEO_MIME_TYPES, MAX_VIDEO_BYTES, MAX_VIDEO_INPUT_BYTES } from '../services/knowledgeBaseVideoStore';
-import { uploadKnowledgeBaseImage, getKnowledgeBaseImage, deleteKnowledgeBaseImage, resolveKnowledgeBaseImageBinary, ALLOWED_IMAGE_MIME_TYPES, MAX_IMAGE_BYTES } from '../services/knowledgeBaseImageStore';
+import { uploadKnowledgeBaseImage, getKnowledgeBaseImage, deleteKnowledgeBaseImage, resolveKnowledgeBaseImageBinary, isLegacyKnowledgeBaseImageRef, ALLOWED_IMAGE_MIME_TYPES, MAX_IMAGE_BYTES } from '../services/knowledgeBaseImageStore';
 import { transcodeToWhatsAppVideo } from '../services/videoTranscode';
 import { assignEscalation, listEscalations, getEscalation, resolveEscalation, deleteEscalation, permanentlyDeleteEscalation, restoreEscalation, submitOperatorReply, saveReplySuggestion, type ReplySuggestionStatus } from '../services/escalationStore';
 import { saveApprovedReplyExample } from '../services/approvedReplyExampleStore';
@@ -87,6 +87,21 @@ import { resolveTenantId, requireRole } from '../middleware/rbac';
 import { conversationsStreamRateLimiter, knowledgeBaseImageDeleteRateLimiter } from '../middleware/rateLimit';
 
 const BUSINESS_TIMEZONE = 'America/Asuncion';
+
+function isPaymentAmount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= Number.MAX_SAFE_INTEGER;
+}
+
+function paymentInputError(amount: unknown, totalAmount: unknown): string | undefined {
+  if (!isPaymentAmount(amount)) return 'Informe o valor efetivamente recebido no comprovante (maior que zero).';
+  if (totalAmount !== undefined && (!isPaymentAmount(totalAmount) || totalAmount < amount)) {
+    return 'O total acordado precisa ser um valor válido, igual ou maior que o valor recebido.';
+  }
+}
+
+function paymentConflict(message: string) {
+  return Object.assign(new Error(message), { statusCode: 409 });
+}
 const MEDIA_ROUTE_TIMEOUT_MS = 12_000;
 
 function withMediaRouteTimeout<T>(operation: PromiseLike<T>, operationName: string): Promise<T> {
@@ -837,6 +852,7 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
         : [text.trim()];
 
       let conv: Awaited<ReturnType<typeof recordOutgoingMessage>> | undefined;
+      const sentMessageIds: string[] = [];
       if (bubbles.length > 1) {
         const outboundChannel: OutboundChannel = channel.provider === 'evolution'
           ? { provider: 'evolution', evolutionInstanceName: channel.evolutionInstanceName, evolutionApiUrl: channel.evolutionApiUrl, evolutionApiKey: channel.evolutionApiKey }
@@ -848,7 +864,8 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
         // sai nesse caminho — combinação rara (aprovar um rascunho bloqueado
         // E citar uma mensagem específica ao mesmo tempo).
         let isFirstBubble = true;
-        await sendBubbles(outboundChannel, req.params.phone, bubbles, async (bubbleText) => {
+        await sendBubbles(outboundChannel, req.params.phone, bubbles, async (bubbleText, providerId) => {
+          const outgoingId = providerId || `wa-${crypto.randomUUID()}`;
           conv = await recordOutgoingMessage(
             tenantId,
             req.params.phone,
@@ -856,9 +873,10 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
             'operator',
             isFirstBubble && typeof replyToMessageId === 'string' ? replyToMessageId : undefined,
             undefined,
-            undefined,
+            outgoingId,
             operatorName
           );
+          sentMessageIds.push(outgoingId);
           isFirstBubble = false;
         });
       } else {
@@ -883,6 +901,7 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
             hasRealProviderId ? replyTarget!.id : undefined
           );
         }
+        const outgoingId = realMessageId || `wa-${crypto.randomUUID()}`;
         conv = await recordOutgoingMessage(
           tenantId,
           req.params.phone,
@@ -894,9 +913,10 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
           'operator',
           typeof replyToMessageId === 'string' ? replyToMessageId : undefined,
           undefined,
-          realMessageId,
+          outgoingId,
           operatorName
         );
+        sentMessageIds.push(outgoingId);
       }
       await resolveOpenEscalationsAfterManualReply(
         tenantId,
@@ -904,7 +924,7 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
         { id: req.user?.id },
         typeof escalationId === 'string' ? escalationId : undefined
       );
-      res.json({ success: true, conversation: conv });
+      res.json({ success: true, conversation: conv, sentMessageIds });
     } catch (err: any) {
       if (isGeoRestrictedError(err)) await markGeoRestricted(tenantId, req.params.phone, err.message);
       console.error('❌ [Conversas] Falha ao enviar mensagem real:', err.message);
@@ -1472,8 +1492,12 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
     if (paymentAmountReceived !== undefined && !(typeof paymentAmountReceived === 'number' && paymentAmountReceived > 0)) {
       return res.status(400).json({ error: '"paymentAmountReceived", quando informado, precisa ser um número maior que zero.' });
     }
-    if (amount !== undefined && !(typeof amount === 'number' && amount >= 0)) {
+    if (amount !== undefined && !(typeof amount === 'number' && Number.isFinite(amount) && amount >= 0)) {
       return res.status(400).json({ error: '"amount", quando informado, precisa ser um número igual ou maior que zero.' });
+    }
+    if (paymentReceived === true) {
+      const error = paymentInputError(paymentAmountReceived, amount);
+      if (error) return res.status(400).json({ error });
     }
 
     // Mesmo bug real de produção corrigido em autoReply.ts/criar_agendamento
@@ -1585,8 +1609,7 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
     // havia como marcar isso no painel, e o agendamento ficava indistinguível
     // de um sem pagamento nenhum ainda verificado.
     if (paymentReceived === true) {
-      const verified = await setPaymentVerification(tenantId, phone, 'verified', req.user!.id);
-      if (verified) await recordFinancialTransactionForVerifiedPayment(tenantId, phone, verified, typeof paymentAmountReceived === 'number' ? paymentAmountReceived : undefined);
+      await approveAppointmentPayment(tenantId, phone, req.user!.id, paymentAmountReceived, amount);
     }
 
     const appointment = await getAppointmentForPhone(tenantId, phone);
@@ -1783,55 +1806,129 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
     await attachCalendarEventToHold(tenantId, phone, eventId);
   }
 
+  function paymentSummary(transaction?: FinancialTransactionRecord) {
+    if (!transaction?.verifiedPaymentAt) return undefined;
+    const total = transaction.appointmentTotalAmount;
+    return {
+      amountReceived: transaction.amount,
+      totalAmount: total ?? null,
+      remainingAmount: total === undefined ? null : Math.max(0, Number((total - transaction.amount).toFixed(2))),
+    };
+  }
+
   async function recordFinancialTransactionForVerifiedPayment(
     tenantId: string,
     phone: string,
     appointment: TrackedAppointment,
-    /** Valor REAL recebido, quando difere do preço do catálogo (ex: seña combinada de Gs 50.000, mas a cliente transferiu outro valor) — pedido real (20/08/2026). undefined = usa o preço do catálogo, comportamento de sempre. */
-    overrideAmount?: number
-  ): Promise<void> {
-    if (!appointment.eventId) return; // sem evento real, sem referência estável pra deduplicar
-    try {
-      if (!(await financialModuleEnabled())) return;
-      const [{ knowledgeBase: kb }, conversation] = await Promise.all([
-        getRuntimeKnowledgeBase(tenantId),
-        getConversation(tenantId, phone),
-      ]);
-      const amount = overrideAmount ?? (resolveProductAmountByName(kb, appointment.summary) ?? 0);
-      const sourceRef = `apt:${appointment.eventId}`;
-      const updatedExisting = await updateFinancialTransactionBySourceRef(tenantId, sourceRef, {
-        amount,
-        status: 'pago',
-      });
-      if (!updatedExisting) {
-        await createFinancialTransaction(tenantId, {
-          id: crypto.randomUUID(),
-          leadId: phone,
-          leadName: conversation?.name || phone,
-          leadPhone: phone,
-          productName: appointment.summary,
-          amount,
-          paymentMethod: 'Transferência Bancária',
-          status: 'pago',
-          date: new Date().toISOString(),
-          operatorName: 'Automático (comprovante aprovado)',
-          channel: appointment.source === 'manual' ? 'Agendamento manual' : 'WhatsApp',
-          sourceRef,
-          entryType: 'income',
-        });
-      }
-    } catch (err) {
-      if (!isDuplicateSourceRefError(err)) {
-        console.warn('⚠️  [Financeiro] Falha ao registrar transação automática pro agendamento verificado:', { tenantId, phone, message: (err as Error)?.message || err });
-      }
-      // duplicado (retry/reentrega): nada a fazer no financeiro, mas ainda assim avança o CRM abaixo
+    amount: number,
+    statedTotal?: number,
+  ): Promise<FinancialTransactionRecord | undefined> {
+    if (!(await financialModuleEnabled())) return undefined;
+    if (!appointment.eventId) throw paymentConflict('Vincule o agendamento à agenda antes de baixar o comprovante.');
+
+    const sourceRef = `apt:${appointment.eventId}`;
+    const read = async () => (await listFinancialTransactionsBySourceRefs(tenantId, [sourceRef]))[0];
+    function assertSameReceipt(existing?: FinancialTransactionRecord) {
+      if (existing?.verifiedPaymentAt && existing.amount === amount
+        && (statedTotal === undefined || existing.appointmentTotalAmount === statedTotal)) return existing;
+      throw paymentConflict('Já existe um lançamento para este comprovante. Confira no Financeiro sem repetir a baixa.');
     }
 
-    try {
-      await upsertCrmLeadState(tenantId, phone, { stage: 'ganho' });
-    } catch (err) {
-      console.warn('⚠️  [CRM] Falha ao avançar lead pro estágio \'ganho\' após pagamento verificado:', { tenantId, phone, message: (err as Error)?.message || err });
+    const existing = await read();
+    if (existing && (existing.verifiedPaymentAt || !['pendente', 'atrasado'].includes(existing.status))) {
+      return assertSameReceipt(existing);
     }
+    // O valor de uma cobrança aberta é o que foi efetivamente combinado, não
+    // o preço atual do catálogo. Sem confirmação humana nem cobrança, total desconhecido.
+    const total = statedTotal ?? (isPaymentAmount(existing?.amount) ? existing.amount : undefined);
+    if (total !== undefined && total < amount) {
+      throw paymentConflict('O valor recebido supera o total da cobrança. Confira o total acordado antes de aprovar.');
+    }
+    const verifiedAt = new Date().toISOString();
+
+    if (existing) {
+      const updated = await confirmPendingAppointmentTransaction(tenantId, sourceRef, amount, total, verifiedAt);
+      return updated ?? assertSameReceipt(await read());
+    }
+
+    const conversation = await getConversation(tenantId, phone, { onlyName: true });
+    try {
+      return await createFinancialTransaction(tenantId, {
+        id: crypto.randomUUID(),
+        leadId: phone,
+        leadName: conversation?.name || phone,
+        leadPhone: phone,
+        productName: appointment.summary,
+        amount,
+        appointmentTotalAmount: total,
+        verifiedPaymentAt: verifiedAt,
+        paymentMethod: 'Transferência Bancária',
+        status: 'pago',
+        date: verifiedAt,
+        operatorName: 'Automático (comprovante aprovado)',
+        channel: appointment.source === 'manual' ? 'Agendamento manual' : 'WhatsApp',
+        sourceRef,
+        entryType: 'income',
+      });
+    } catch (err) {
+      if (!isDuplicateSourceRefError(err)) throw err;
+      return assertSameReceipt(await read());
+    }
+  }
+
+  /** Ambos os atalhos de aprovação têm a mesma regra e nunca rebaixam nem regravam um pagamento confirmado. */
+  async function approveAppointmentPayment(
+    tenantId: string, phone: string, operatorId: string, amount: number, total?: number,
+  ) {
+    return runExclusiveForTenant(tenantId, async () => {
+      const before = await getAppointmentForPhone(tenantId, phone);
+      if (!before) return undefined;
+      if (before.paymentStatus === 'verified' || before.paymentStatus === 'confirmed') {
+        const existing = before.eventId && await financialModuleEnabled()
+          ? (await listFinancialTransactionsBySourceRefs(tenantId, [`apt:${before.eventId}`]))[0]
+          : undefined;
+        if (existing?.verifiedPaymentAt && (existing.amount !== amount || (total !== undefined && existing.appointmentTotalAmount !== total))) {
+          throw paymentConflict('Pagamento já verificado com outro valor. Confira no Financeiro sem repetir a baixa.');
+        }
+        return { appointment: before, payment: paymentSummary(existing), alreadyVerified: true };
+      }
+      await ensureCalendarEventForApprovedPayment(tenantId, phone, before);
+      const appointmentWithEvent = before.eventId ? before : await getAppointmentForPhone(tenantId, phone);
+      if (!appointmentWithEvent?.eventId) throw paymentConflict('O evento ainda não foi vinculado; confira a agenda.');
+      // Uma falha financeira não pode ser apresentada como pagamento aprovado.
+      // Se a baixa tiver gravado antes de uma falha na etapa seguinte, o sourceRef
+      // e o valor conferido permitem repetir sem reescrever ou duplicar.
+      const transaction = await recordFinancialTransactionForVerifiedPayment(tenantId, phone, appointmentWithEvent, amount, total);
+      const appointment = await setPaymentVerification(tenantId, phone, 'verified', operatorId);
+      if (!appointment) throw paymentConflict('O agendamento mudou durante a aprovação. Confira antes de tentar novamente.');
+      if (transaction) {
+        try {
+          await upsertCrmLeadState(tenantId, phone, { stage: 'ganho' });
+        } catch (err) {
+          console.warn('⚠️ [CRM] Falha ao avançar lead após pagamento verificado:', (err as Error)?.message || err);
+        }
+      }
+      return { appointment, payment: paymentSummary(transaction), alreadyVerified: false };
+    });
+  }
+
+  async function rejectAppointmentPayment(tenantId: string, phone: string, operatorId: string) {
+    return runExclusiveForTenant(tenantId, async () => {
+      const before = await getAppointmentForPhone(tenantId, phone);
+      if (!before) return undefined;
+      if (before.paymentStatus === 'verified' || before.paymentStatus === 'confirmed') {
+        throw paymentConflict('Este pagamento já foi aprovado. Faça a conciliação com o Financeiro.');
+      }
+      if (before.eventId && await financialModuleEnabled()) {
+        const [existing] = await listFinancialTransactionsBySourceRefs(tenantId, [`apt:${before.eventId}`]);
+        if (existing?.status === 'pago' || existing?.verifiedPaymentAt) {
+          throw paymentConflict('Já existe uma baixa vinculada a este agendamento. Confira no Financeiro.');
+        }
+      }
+      const appointment = await setPaymentVerification(tenantId, phone, 'rejected', operatorId);
+      if (!appointment) return undefined;
+      return { appointment, calendarReleased: await releaseSlotOnRejectedPayment(tenantId, phone, appointment) };
+    });
   }
 
   async function recordPaymentDecisionAudit(tenantId: string, phone: string, status: 'verified' | 'rejected', operatorId: string, appointment: TrackedAppointment): Promise<void> {
@@ -1877,40 +1974,35 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
   // como caminho de API (coberto por testes, ver
   // conversationsVerifyPayment*.test.ts) por precaução, não removido.
   router.post('/api/conversations/:phone/verify-payment', authenticateToken, requireAgendaModule(), asyncHandler(async (req: AuthenticatedRequest, res) => {
-    const { status, overrideAmount } = req.body || {};
+    const { status, amountReceived, overrideAmount, totalAmount } = req.body || {};
     if (status !== 'verified' && status !== 'rejected') {
       return res.status(400).json({ error: 'Campo "status" precisa ser "verified" ou "rejected".' });
     }
-    // TASK-0284: permite passar o valor REAL lido pela IA no comprovante
-    // (ex: sinalizado direto de uma imagem do chat), em vez de sempre usar
-    // o preço do catálogo — mesmo campo que resolve-payment/manual-appointment
-    // já suportam via recordFinancialTransactionForVerifiedPayment.
-    const resolvedOverrideAmount =
-      typeof overrideAmount === 'number' && Number.isFinite(overrideAmount) && overrideAmount > 0
-        ? overrideAmount
-        : undefined;
+    const received = amountReceived ?? overrideAmount; // compatibilidade com o painel da conversa
+    if (status === 'verified') {
+      const error = paymentInputError(received, totalAmount);
+      if (error) return res.status(400).json({ error });
+    }
     const operatorId = req.user?.id;
     if (!operatorId) return res.status(401).json({ error: 'Sessão sem operador identificado.' });
 
     const tenantId = tenantOf(req);
     const phone = req.params.phone;
-    const before = await getAppointmentForPhone(tenantId, phone);
-    if (!before) return res.status(404).json({ error: 'Nenhum agendamento ativo encontrado pra este contato.' });
-
-    if (status === 'verified') {
-      try {
-        await ensureCalendarEventForApprovedPayment(tenantId, phone, before);
-      } catch (err: any) {
-        return res.status(err.statusCode || 502).json({ error: err.message });
+    try {
+      if (status === 'verified') {
+        const approval = await approveAppointmentPayment(tenantId, phone, operatorId, received, totalAmount);
+        if (!approval) return res.status(404).json({ error: 'Nenhum agendamento ativo encontrado pra este contato.' });
+        if (!approval.alreadyVerified) await recordPaymentDecisionAudit(tenantId, phone, status, operatorId, approval.appointment);
+        return res.json({ success: true, ...approval, calendarReleased: false });
       }
+      const rejection = await rejectAppointmentPayment(tenantId, phone, operatorId);
+      if (!rejection) return res.status(404).json({ error: 'Nenhum agendamento ativo encontrado pra este contato.' });
+      await recordPaymentDecisionAudit(tenantId, phone, status, operatorId, rejection.appointment);
+      return res.json({ success: true, ...rejection });
+    } catch (err: any) {
+      if (!err.statusCode) console.warn('⚠️ [Financeiro] Falha ao concluir a verificação:', err.message);
+      return res.status(err.statusCode || 502).json({ error: err.statusCode ? err.message : 'Não foi possível concluir a verificação. Confira a agenda e o Financeiro antes de repetir.' });
     }
-
-    const updated = await setPaymentVerification(tenantId, phone, status, operatorId);
-    if (!updated) return res.status(404).json({ error: 'Nenhum agendamento ativo encontrado pra este contato.' });
-    const calendarReleased = status === 'rejected' ? await releaseSlotOnRejectedPayment(tenantId, phone, updated) : false;
-    if (status === 'verified') await recordFinancialTransactionForVerifiedPayment(tenantId, phone, updated, resolvedOverrideAmount);
-    await recordPaymentDecisionAudit(tenantId, phone, status, operatorId, updated);
-    res.json({ success: true, appointment: updated, calendarReleased });
   }));
 
   // Status do agente automático (Epic 1.3 — pausar/restringir horário) +
@@ -2499,7 +2591,7 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
     // id é imutável (trocar a foto gera um id novo), então 1h de cache por
     // id é seguro e reduz egress repetido do Storage.
     res.setHeader('Cache-Control', 'private, max-age=3600');
-    res.setHeader('Vary', 'Authorization');
+    res.setHeader('Vary', 'Authorization, X-Tenant-Id');
     res.send(image.buffer);
   }));
 
@@ -2521,6 +2613,9 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
   // qualquer id malformado antes de chegar perto do Storage.
   const IMAGE_ID_PATTERN = /^image-[0-9a-z]+-[0-9a-z]+$/;
   router.delete('/api/knowledge-base/images/:imageId', knowledgeBaseImageDeleteRateLimiter, authenticateToken, requireRole('admin'), asyncHandler(async (req: AuthenticatedRequest, res) => {
+    // Migrated legacy blobs are immutable and can still be used by published
+    // and archived versions. The editor unlinks the reference on save.
+    if (isLegacyKnowledgeBaseImageRef(req.params.imageId)) return res.json({ success: true });
     if (!IMAGE_ID_PATTERN.test(req.params.imageId)) {
       return res.status(400).json({ error: 'imageId inválido.' });
     }
@@ -2848,47 +2943,52 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
     const operatorId = req.user?.id;
     if (!operatorId) return res.status(401).json({ error: 'Sessão sem operador identificado.' });
 
-    const { phone, status, reply } = req.body || {};
+    const { phone, status, reply, amountReceived, totalAmount } = req.body || {};
     if (!phone) return res.status(400).json({ error: 'Campo "phone" é obrigatório.' });
     if (status !== 'verified' && status !== 'rejected') {
       return res.status(400).json({ error: 'Campo "status" precisa ser "verified" ou "rejected".' });
     }
 
-    // TASK-0421 — ver comentário de ensureCalendarEventForApprovedPayment:
-    // este é o caminho que o botão "Confirmar pagamento" do painel
-    // (Escalonamentos) realmente chama — precisa da mesma garantia que
-    // verify-payment já tinha, senão o pagamento fica marcado como
-    // verificado sem NUNCA bloquear o horário de verdade no Calendar.
+    const existingEscalation = await getEscalation(tenantId, req.params.id);
+    if (!existingEscalation || existingEscalation.kind !== 'payment_proof' || existingEscalation.phone !== phone) {
+      return res.status(404).json({ error: 'Escalonamento de pagamento não encontrado para este contato.' });
+    }
+    if (existingEscalation.resolved || existingEscalation.status === 'resolved' || existingEscalation.status === 'archived') {
+      return res.status(409).json({ error: 'Este comprovante já foi encerrado.' });
+    }
     if (status === 'verified') {
-      const before = await getAppointmentForPhone(tenantId, phone);
-      if (!before) return res.status(404).json({ error: 'Nenhum agendamento ativo encontrado pra este contato.' });
-      try {
-        await ensureCalendarEventForApprovedPayment(tenantId, phone, before);
-      } catch (err: any) {
-        return res.status(err.statusCode || 502).json({ error: err.message });
-      }
+      const error = paymentInputError(amountReceived, totalAmount);
+      if (error) return res.status(400).json({ error });
     }
 
-    const appointment = await setPaymentVerification(tenantId, phone, status, operatorId);
-    if (!appointment) return res.status(404).json({ error: 'Nenhum agendamento ativo encontrado pra este contato.' });
-    const calendarReleased = status === 'rejected' ? await releaseSlotOnRejectedPayment(tenantId, phone, appointment) : false;
-    // Mesmo registro automático do Financeiro do verify-payment acima —
-    // esse card de escalonamento é só outro caminho pra aprovar o mesmo
-    // comprovante (issue real, 12/08/2026: existiam dois lugares
-    // desconectados pra confirmar o mesmo pagamento). ensureCalendarEventForApprovedPayment
-    // acima já garante o evento real (TASK-0421), então `appointment.eventId`
-    // chega aqui sempre preenchido quando status === 'verified'.
-    if (status === 'verified') await recordFinancialTransactionForVerifiedPayment(tenantId, phone, appointment);
-    await recordPaymentDecisionAudit(tenantId, phone, status, operatorId, appointment);
+    let appointment: TrackedAppointment;
+    let payment: ReturnType<typeof paymentSummary>;
+    let calendarReleased = false;
+    let alreadyVerified = false;
+    try {
+      if (status === 'verified') {
+        const approval = await approveAppointmentPayment(tenantId, phone, operatorId, amountReceived, totalAmount);
+        if (!approval) return res.status(404).json({ error: 'Nenhum agendamento ativo encontrado pra este contato.' });
+        ({ appointment, payment, alreadyVerified } = approval);
+      } else {
+        const rejection = await rejectAppointmentPayment(tenantId, phone, operatorId);
+        if (!rejection) return res.status(404).json({ error: 'Nenhum agendamento ativo encontrado pra este contato.' });
+        ({ appointment, calendarReleased } = rejection);
+      }
+    } catch (err: any) {
+      if (!err.statusCode) console.warn('⚠️ [Financeiro] Falha ao concluir a verificação:', err.message);
+      return res.status(err.statusCode || 502).json({ error: err.statusCode ? err.message : 'Não foi possível concluir a verificação. Confira a agenda e o Financeiro antes de repetir.' });
+    }
+    if (!alreadyVerified) await recordPaymentDecisionAudit(tenantId, phone, status, operatorId, appointment);
 
     const trimmedReply: string = (reply || '').trim();
-    if (!trimmedReply) {
+    if (!trimmedReply || alreadyVerified) {
       const escalation = await resolveEscalation(tenantId, req.params.id, {
         actor: { id: operatorId },
         resolutionCode: status === 'verified' ? 'payment_verified' : 'payment_rejected',
       });
       if (!escalation) return res.status(404).json({ error: 'Escalonamento não encontrado.' });
-      return res.json({ appointment, escalation, outcome: null, calendarReleased });
+      return res.json({ appointment, escalation, outcome: null, calendarReleased, payment, alreadyVerified });
     }
 
     const escalation = await submitOperatorReply(tenantId, req.params.id, trimmedReply);
@@ -2903,7 +3003,7 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
       evolutionInstanceName,
       tenantName: tenant?.name || 'nosso time',
     });
-    res.json({ appointment, escalation, outcome, calendarReleased });
+    res.json({ appointment, escalation, outcome, calendarReleased, payment });
   }));
 
   router.delete('/api/escalations/:id', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {

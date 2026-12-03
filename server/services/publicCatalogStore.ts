@@ -1,6 +1,6 @@
 import { getPlatformDb } from './db';
 import { buildCatalogThumbnail } from './catalogImageThumbnail';
-import { resolveKnowledgeBaseImageBinary } from './knowledgeBaseImageStore';
+import { isLegacyKnowledgeBaseImageRef, resolveKnowledgeBaseImageBinary } from './knowledgeBaseImageStore';
 import {
   resolveProductPrice,
   resolveProductPriceAmount,
@@ -99,15 +99,42 @@ export interface CatalogImageContext {
   tenantId: string;
 }
 
-/** TASK-0218: busca o binário original (Storage se tiver `*ImageId`, senão o Base64 legado) e comprime — nunca expõe a foto original, sempre a miniatura. */
+// IDs for separated images are immutable. This cache holds compressed thumbnails
+// only, bounds memory on the existing Render instance, and coalesces parallel
+// loads. Native Storage refs keep their original resolution behavior.
+const legacyThumbnailCache = new Map<string, { expires: number; value: Promise<string | undefined> }>();
+const LEGACY_THUMBNAIL_CACHE_MAX = 128;
+const LEGACY_THUMBNAIL_CACHE_TTL_MS = 15 * 60_000;
+
 async function resolveThumbnail(
   ctx: CatalogImageContext,
   imageId: string | undefined,
   mimeType: string | undefined,
   legacyBase64: string | undefined
 ): Promise<string | undefined> {
-  const resolved = await resolveKnowledgeBaseImageBinary(ctx.supabaseUrl, ctx.supabaseKey, ctx.tenantId, imageId, mimeType, legacyBase64, 'publicCatalogStore:thumbnail');
-  return buildCatalogThumbnail(resolved?.buffer);
+  const load = async () => {
+    const args = [ctx.supabaseUrl, ctx.supabaseKey, ctx.tenantId, imageId, mimeType,
+      legacyBase64, 'publicCatalogStore:thumbnail'] as const;
+    const resolved = isLegacyKnowledgeBaseImageRef(imageId)
+      ? await resolveKnowledgeBaseImageBinary(...args, 'platform')
+      : await resolveKnowledgeBaseImageBinary(...args);
+    return buildCatalogThumbnail(resolved?.buffer);
+  };
+  if (!isLegacyKnowledgeBaseImageRef(imageId)) return load();
+  const key = JSON.stringify([ctx.tenantId, imageId]);
+  const now = Date.now();
+  const hit = legacyThumbnailCache.get(key);
+  if (hit && hit.expires > now) return hit.value;
+  legacyThumbnailCache.delete(key);
+  if (legacyThumbnailCache.size >= LEGACY_THUMBNAIL_CACHE_MAX) {
+    const oldest = legacyThumbnailCache.keys().next().value;
+    if (oldest !== undefined) legacyThumbnailCache.delete(oldest);
+  }
+  const value = load();
+  legacyThumbnailCache.set(key, { expires: now + LEGACY_THUMBNAIL_CACHE_TTL_MS, value });
+  const forget = () => { if (legacyThumbnailCache.get(key)?.value === value) legacyThumbnailCache.delete(key); };
+  void value.then((thumbnail) => { if (!thumbnail) forget(); }, forget);
+  return value;
 }
 
 async function publicBeforeAfterPair(ctx: CatalogImageContext, pair: BeforeAfterPair): Promise<PublicBeforeAfterPair | null> {

@@ -17,6 +17,7 @@
  */
 import { EventEmitter } from 'events';
 import { recordOperationEvent } from './operationEventStore';
+import type { MessageDeliveryStatus } from './messageDeliveryStore';
 
 const emitter = new EventEmitter();
 // Cada tenant pode ter vários operadores com o painel aberto ao mesmo
@@ -29,6 +30,7 @@ function eventName(tenantId: string): string {
 }
 
 export interface ConversationEventMeta {
+  messageDelivery?: { id: string; status: MessageDeliveryStatus };
   /** Status da resposta automática pra essa conversa — ver emitAiReplyStatus abaixo. Ausente em atualizações comuns (nova mensagem, arquivar, etc.). */
   aiReplyStatus?: 'generating' | 'drafted' | 'safety_blocked' | 'escalated' | 'awaiting_human' | 'template_sent' | 'sent' | 'delivery_failed' | 'failed' | 'resolved' | 'skipped_out_of_scope' | 'skipped_operator_active';
 }
@@ -42,6 +44,10 @@ export function subscribeTenant(tenantId: string, listener: (phone: string, meta
 /** Avisa quem estiver assinando esse tenant de que a conversa desse telefone mudou. */
 export function emitConversationUpdated(tenantId: string, phone: string): void {
   emitter.emit(eventName(tenantId), phone);
+}
+
+export function emitMessageDelivery(tenantId: string, phone: string, id: string, status: MessageDeliveryStatus): void {
+  emitter.emit(eventName(tenantId), phone, { messageDelivery: { id, status } });
 }
 
 /**

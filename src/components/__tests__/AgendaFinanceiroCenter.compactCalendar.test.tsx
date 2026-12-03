@@ -13,6 +13,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgendaFinanceiroCenter } from '../AgendaFinanceiroCenter';
+import { toAgendaWallClock } from '../../lib/agendaWallClock';
 import type { FinancialTransaction, LeadInfo, UserProfile } from '../../types';
 
 vi.mock('../../contexts/AppPreferencesContext', () => ({
@@ -81,7 +82,7 @@ describe('AgendaFinanceiroCenter — topo compacto e grade organizada', () => {
 });
 
 describe('AgendaFinanceiroCenter — toque no dia da grade (achado real: sempre abria "Novo agendamento")', () => {
-  const today = new Date();
+  const today = new Date(`${toAgendaWallClock(new Date()).slice(0, 10)}T12:00:00`);
   const year = today.getFullYear();
   const month = today.getMonth();
   const daysInMonth = new Date(year, month + 1, 0).getDate();

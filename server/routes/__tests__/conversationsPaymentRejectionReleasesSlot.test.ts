@@ -111,7 +111,7 @@ describe('POST /api/conversations/:phone/verify-payment — libera o horário no
     const res = await fetch(`${baseUrl}/api/conversations/${PHONE}/verify-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'verified' }),
+      body: JSON.stringify({ status: 'verified', overrideAmount: 50000 }),
     });
     expect(res.status).toBe(200);
     const data = await res.json();

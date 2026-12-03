@@ -51,7 +51,7 @@ async function checkPaymentPendingForTenant(tenantId: string, thresholdMs: numbe
     if (now - pendingSinceMs < thresholdMs) continue; // ainda dentro do prazo tolerado
 
     try {
-      const conv = await getConversation(tenantId, appt.phone);
+      const conv = await getConversation(tenantId, appt.phone, { onlyName: true });
       const pendingHours = Math.round((now - pendingSinceMs) / 3600000);
       await logEscalation(
         tenantId,

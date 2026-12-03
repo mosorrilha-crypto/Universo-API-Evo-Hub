@@ -21,6 +21,7 @@ import { ManualFollowUp } from './ManualFollowUp';
 import type { ContactProfileData } from './ownerPanelTypes';
 import { ContactJourneyTimeline } from './ContactJourneyTimeline';
 import type { ContactJourneyEvent } from '../../types';
+import { getAgendaEventDuration, makeAgendaWallClockInterval, toAgendaWallClock } from '../../lib/agendaWallClock';
 
 interface ConversationContextSidebarProps {
   contact: ContactProfileData | null;
@@ -128,14 +129,9 @@ export const ConversationContextSidebar: React.FC<ConversationContextSidebarProp
   // datetime-local + duração preservada) já usado no widget de Agenda
   // (UpcomingEventsPanel.tsx, EventRowControls) — nunca uma lógica nova.
   type UpcomingAppointment = NonNullable<ContactProfileData['upcomingAppointments']>[number];
-  const toDatetimeLocalValue = (iso: string): string => {
-    const d = new Date(iso);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  };
   const startEditingApptTime = (appt: UpcomingAppointment) => {
     setRescheduleError(null);
-    setRescheduleDraft(appt.startIso ? toDatetimeLocalValue(appt.startIso) : '');
+    setRescheduleDraft(appt.startIso ? toAgendaWallClock(appt.startIso).slice(0, 16) : '');
     setReschedulingApptId(appt.id);
   };
   const cancelEditingApptTime = () => {
@@ -147,14 +143,9 @@ export const ConversationContextSidebar: React.FC<ConversationContextSidebarProp
     setIsSavingReschedule(true);
     setRescheduleError(null);
     try {
-      const durationMs = appt.startIso && appt.endIso
-        ? new Date(appt.endIso).getTime() - new Date(appt.startIso).getTime()
-        : 60 * 60 * 1000;
-      const newStart = new Date(rescheduleDraft);
-      const newEnd = new Date(newStart.getTime() + durationMs);
-      const pad = (n: number) => String(n).padStart(2, '0');
-      const toNaiveIso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
-      await onRescheduleAppointment(appt.eventId, toNaiveIso(newStart), toNaiveIso(newEnd));
+      const durationMinutes = appt.startIso ? getAgendaEventDuration(appt.startIso, appt.endIso) : 60;
+      const { startIso, endIso } = makeAgendaWallClockInterval(rescheduleDraft.slice(0, 10), rescheduleDraft.slice(11, 16), durationMinutes);
+      await onRescheduleAppointment(appt.eventId, startIso, endIso);
       setReschedulingApptId(null);
     } catch (error: any) {
       setRescheduleError(error?.message || 'Não foi possível remarcar agora.');

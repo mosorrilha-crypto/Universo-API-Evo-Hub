@@ -215,7 +215,7 @@ describe('POST /api/conversations/:phone/manual-appointment', () => {
     const res = await fetch(`${baseUrl}/api/conversations/${PHONE}/manual-appointment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ serviceName: 'Microlips', startIso: '2026-08-15T10:00:00', endIso: '2026-08-15T11:30:00', paymentReceived: true }),
+      body: JSON.stringify({ serviceName: 'Microlips', startIso: '2026-08-15T10:00:00', endIso: '2026-08-15T11:30:00', paymentReceived: true, paymentAmountReceived: 50000 }),
     });
     expect(res.status).toBe(201);
     const data = await res.json();
