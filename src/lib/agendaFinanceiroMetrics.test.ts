@@ -39,6 +39,16 @@ describe('summarizeFinancialTransactions', () => {
     expect(summary.collectionRate).toBeCloseTo(500 / 700);
   });
 
+  it('inclui o saldo de uma seña em aberto, sem contabilizar o total como recebido', () => {
+    const summary = summarizeFinancialTransactions([
+      transaction({ amount: 50000, appointmentTotalAmount: 550000, verifiedPaymentAt: '2026-08-10T12:00:00.000Z', entryType: 'income' }),
+    ], 'all');
+    expect(summary.received).toBe(50000);
+    expect(summary.open).toBe(500000);
+    expect(summary.projectedIncome).toBe(550000);
+    expect(summary.pendingCount).toBe(1);
+  });
+
   it('não trata lançamentos de meses anteriores como resultado do mês atual', () => {
     const summary = summarizeFinancialTransactions([
       transaction({ amount: 700, date: '2026-07-31T12:00:00.000Z', entryType: 'income' }),

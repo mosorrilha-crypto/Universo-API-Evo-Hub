@@ -23,7 +23,7 @@ function matchesIlikePattern(value: string, pattern: string): boolean {
 }
 
 class FakeQueryBuilder {
-  private filters: Array<['eq' | 'ilike' | 'gte' | 'gt' | 'lt' | 'lte' | 'in', string, any]> = [];
+  private filters: Array<['eq' | 'is' | 'ilike' | 'gte' | 'gt' | 'lt' | 'lte' | 'in', string, any]> = [];
   private ordering: Array<{ column: string; ascending: boolean }> = [];
   private wantSelect = false;
   private maximumRows: number | null = null;
@@ -38,6 +38,11 @@ class FakeQueryBuilder {
 
   eq(column: string, value: any) {
     this.filters.push(['eq', column, value]);
+    return this;
+  }
+
+  is(column: string, value: null | boolean) {
+    this.filters.push(['is', column, value]);
     return this;
   }
 
@@ -100,6 +105,7 @@ class FakeQueryBuilder {
 
   private matches(row: Row): boolean {
     return this.filters.every(([kind, column, value]) => {
+      if (kind === 'is') return (row[column] ?? null) === value;
       if (kind === 'ilike') return matchesIlikePattern(String(row[column] ?? ''), String(value ?? ''));
       if (kind === 'gte') return row[column] >= value;
       if (kind === 'gt') return row[column] > value;

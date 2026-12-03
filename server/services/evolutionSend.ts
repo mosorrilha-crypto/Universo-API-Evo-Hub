@@ -252,7 +252,7 @@ export async function setEvolutionWebhook(
       webhook: {
         enabled: true,
         url: webhookUrl,
-        events: ['MESSAGES_UPSERT'],
+        events: ['MESSAGES_UPSERT', 'MESSAGES_UPDATE'],
       },
     }),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),

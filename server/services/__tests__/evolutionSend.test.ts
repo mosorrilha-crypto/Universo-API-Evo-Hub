@@ -134,7 +134,7 @@ describe('setEvolutionWebhook', () => {
     expect(url).toBe('https://evo.example.com/webhook/set/inst-1');
     expect((options as any).headers.apikey).toBe('key-1');
     expect(JSON.parse((options as any).body)).toEqual({
-      webhook: { enabled: true, url: 'https://universo.example.com/api/webhooks/evolution', events: ['MESSAGES_UPSERT'] },
+      webhook: { enabled: true, url: 'https://universo.example.com/api/webhooks/evolution', events: ['MESSAGES_UPSERT', 'MESSAGES_UPDATE'] },
     });
   });
 

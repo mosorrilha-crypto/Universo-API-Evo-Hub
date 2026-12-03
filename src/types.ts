@@ -77,6 +77,8 @@ export interface FinancialTransaction {
   productName: string;
   /** Valor na moeda do tenant (Tenant.currency) — nunca assuma BRL, ver AgendaFinanceiroCenter.tsx pra formatação. */
   amount: number;
+  appointmentTotalAmount?: number;
+  verifiedPaymentAt?: string;
   paymentMethod: PaymentMethod;
   status: PaymentStatus;
   date: string;
@@ -370,6 +372,7 @@ export interface MessageReaction {
 
 export interface ChatMessage {
   id: string;
+  deliveryStatus?: 'submitted' | 'failed' | 'delivered' | 'read';
   sender: MessageSender;
   type: MessageType;
   text?: string;

@@ -105,7 +105,53 @@ describe('AgendaFinanceiroCenter — "Novo agendamento" conectado ao catálogo',
 
     await waitFor(() => expect(api.apiFetch).toHaveBeenCalledWith(
       expect.stringContaining('/manual-appointment'),
-      expect.objectContaining({ body: expect.stringContaining('"endIso":"2026-09-10T10:45:00"') })
+      expect.objectContaining({ body: expect.stringContaining('"startIso":"2026-09-10T10:00:00","endIso":"2026-09-10T10:45:00"') })
     ));
+  });
+});
+
+describe('AgendaFinanceiroCenter — edição no fuso de Luque', () => {
+  beforeEach(() => {
+    api.apiFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () => url.includes('/upcoming-events')
+        ? { events: [{ id: 'evt-scheduled', summary: 'Atendimento', startIso: '2027-01-10T13:00:00Z', endIso: '2027-01-10T13:45:00Z' }] }
+        : {},
+    }) as Response);
+  });
+
+  async function openEditor() {
+    render(<AgendaFinanceiroCenter {...baseProps()} />);
+    await waitFor(() => expect(screen.getAllByTitle('Editar/reagendar').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getAllByTitle('Editar/reagendar')[0]);
+    expect((screen.getByLabelText('Data') as HTMLInputElement).value).toBe('2027-01-10');
+    expect((screen.getByLabelText('Hora') as HTMLInputElement).value).toBe('10:00');
+    fireEvent.change(screen.getByPlaceholderText('Ej.: 595 981 123456'), { target: { value: '595981123456' } });
+  }
+
+  it('vincula a reserva sem mudar o horário nem substituir a duração existente', async () => {
+    await openEditor();
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar alterações' }));
+
+    await waitFor(() => expect(api.apiFetch).toHaveBeenCalledWith(
+      expect.stringContaining('/link-appointment'),
+      expect.objectContaining({ body: expect.stringContaining('"startIso":"2027-01-10T10:00:00","endIso":"2027-01-10T10:45:00"') })
+    ));
+    expect(api.apiFetch.mock.calls.some(([url]) => String(url).endsWith('/reschedule'))).toBe(false);
+  });
+
+  it('remarca no fuso do negócio usando o mesmo horário ao vincular o contato', async () => {
+    await openEditor();
+    fireEvent.change(screen.getByLabelText('Hora'), { target: { value: '11:00' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar alterações' }));
+
+    await waitFor(() => expect(api.apiFetch).toHaveBeenCalledWith(
+      expect.stringContaining('/link-appointment'),
+      expect.objectContaining({ body: expect.stringContaining('"startIso":"2027-01-10T11:00:00","endIso":"2027-01-10T11:45:00"') })
+    ));
+    expect(api.apiFetch).toHaveBeenCalledWith(
+      expect.stringContaining('/reschedule'),
+      expect.objectContaining({ body: JSON.stringify({ newStartIso: '2027-01-10T11:00:00', newEndIso: '2027-01-10T11:45:00' }) })
+    );
   });
 });

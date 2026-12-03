@@ -36,7 +36,7 @@ interface EscalationsPanelProps {
   onGenerateReplySuggestion?: (id: string) => Promise<EscalationInfo | null>;
   /** Registra edição, cópia ou descarte sem salvar o texto no evento de auditoria. */
   onReplySuggestionFeedback?: (id: string, suggestion: string, status: 'edited' | 'copied' | 'discarded') => Promise<EscalationInfo | null>;
-  onResolvePayment?: (id: string, phone: string, status: 'verified' | 'rejected', reply?: string) => void;
+  onResolvePayment?: (id: string, phone: string, status: 'verified' | 'rejected', reply?: string, amountReceived?: number, totalAmount?: number) => Promise<boolean>;
   /** Envia o texto aprovado (rascunho bloqueado ou sugestão, como está ou editado) direto pro cliente e fecha o caso. */
   onApproveAndSend?: (id: string, phone: string, text: string) => Promise<boolean>;
   /** Traz um caso arquivado de volta pra fila de pendentes. */
@@ -100,6 +100,8 @@ export const EscalationsPanel: React.FC<EscalationsPanelProps> = ({
   const [openSuggestionId, setOpenSuggestionId] = useState<string | null>(null);
   const [suggestionDraftById, setSuggestionDraftById] = useState<Record<string, string>>({});
   const [suggestionBusyId, setSuggestionBusyId] = useState<string | null>(null);
+  const [paymentDraftById, setPaymentDraftById] = useState<Record<string, { received: string; total: string }>>({});
+  const [paymentBusyIds, setPaymentBusyIds] = useState<Set<string>>(new Set());
   const [approveBusyId, setApproveBusyId] = useState<string | null>(null);
 
   const { pending, resolved, archived, visible, overdue } = useMemo(() => {
@@ -269,7 +271,38 @@ export const EscalationsPanel: React.FC<EscalationsPanelProps> = ({
                     <a href={toWaMeLink(e.phone)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:border-emerald-500/35 hover:text-emerald-200"><ExternalLink className="h-3.5 w-3.5" /> WhatsApp</a>
                     {isPending && !e.assignedOperatorId && onAssignSelf && <button onClick={() => onAssignSelf(e.id)} className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-1.5 text-[11px] font-bold text-violet-200 hover:bg-violet-500/20"><UserRoundCheck className="h-3.5 w-3.5" /> Assumir</button>}
                     {isPending && e.kind === 'payment_proof' && onResolvePayment ? <>
-                      <button onClick={() => onResolvePayment(e.id, e.phone, 'verified')} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-500"><CheckCircle2 className="h-3.5 w-3.5" /> Confirmar pagamento</button>
+                      <form className="flex flex-wrap items-end gap-2" onSubmit={async (event) => {
+                        event.preventDefault();
+                        const draft = paymentDraftById[e.id];
+                        if (!draft?.received.trim() || paymentBusyIds.has(e.id)) return;
+                        const received = Number(draft.received);
+                        const total = draft.total.trim() ? Number(draft.total) : undefined;
+                        if (!Number.isFinite(received) || received <= 0 || (total !== undefined && (!Number.isFinite(total) || total < received))) return;
+                        setPaymentBusyIds((previous) => new Set(previous).add(e.id));
+                        try {
+                          if (await onResolvePayment(e.id, e.phone, 'verified', undefined, received, total)) {
+                            setPaymentDraftById((previous) => ({ ...previous, [e.id]: { received: '', total: '' } }));
+                          }
+                        } finally {
+                          setPaymentBusyIds((previous) => { const next = new Set(previous); next.delete(e.id); return next; });
+                        }
+                      }}>
+                        <label className="grid gap-0.5 text-[10px] font-medium text-slate-300">
+                          Valor recebido (comprovante)
+                          <input type="number" required min="0.01" step="any" value={paymentDraftById[e.id]?.received || ''} onChange={(event) => {
+                            const received = event.target.value;
+                            setPaymentDraftById((prev) => ({ ...prev, [e.id]: { received, total: prev[e.id]?.total ?? '' } }));
+                          }} className="w-32 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100" />
+                        </label>
+                        <label className="grid gap-0.5 text-[10px] font-medium text-slate-300">
+                          Total acordado (se souber)
+                          <input type="number" min={Number(paymentDraftById[e.id]?.received) || 0.01} step="any" value={paymentDraftById[e.id]?.total || ''} onChange={(event) => {
+                            const total = event.target.value;
+                            setPaymentDraftById((prev) => ({ ...prev, [e.id]: { received: prev[e.id]?.received ?? '', total } }));
+                          }} className="w-32 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100" />
+                        </label>
+                        <button type="submit" disabled={!paymentDraftById[e.id]?.received.trim() || paymentBusyIds.has(e.id)} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-500 disabled:opacity-50"><CheckCircle2 className="h-3.5 w-3.5" /> {paymentBusyIds.has(e.id) ? 'Confirmando…' : 'Confirmar pagamento'}</button>
+                      </form>
                       <button onClick={() => setOpenReplyId(openReplyId === e.id ? null : e.id)} className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/20"><XCircle className="h-3.5 w-3.5" /> Rejeitar</button>
                     </> : isPending ? <>
                       {onGenerateReplySuggestion && onReplySuggestionFeedback && <button onClick={async () => { const shouldOpen = openSuggestionId !== e.id; setOpenSuggestionId(shouldOpen ? e.id : null); if (!shouldOpen || e.suggestedReply || e.blockedDraft) return; setSuggestionBusyId(e.id); try { const updated = await onGenerateReplySuggestion(e.id); if (updated) setSuggestionDraftById((previous) => ({ ...previous, [e.id]: updated.suggestedReply || '' })); } finally { setSuggestionBusyId(null); } }} disabled={suggestionBusyId === e.id} className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-bold text-sky-100 hover:bg-sky-500/20 disabled:opacity-50"><Sparkles className="h-3.5 w-3.5" /> {e.blockedDraft ? 'Revisar rascunho' : e.suggestedReply ? 'Revisar sugestão' : 'Gerar sugestão'}</button>}

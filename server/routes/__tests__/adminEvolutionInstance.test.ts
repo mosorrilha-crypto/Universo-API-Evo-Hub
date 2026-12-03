@@ -96,7 +96,7 @@ describe('POST /api/admin/tenants/:id/evolution-instance', () => {
 
     expect(webhookCall?.url).toBe(`${EVOLUTION_API_URL}/webhook/set/${data.instanceName}`);
     expect(webhookCall?.body).toEqual({
-      webhook: { enabled: true, url: `${PUBLIC_BASE_URL}/api/webhooks/evolution`, events: ['MESSAGES_UPSERT'] },
+      webhook: { enabled: true, url: `${PUBLIC_BASE_URL}/api/webhooks/evolution`, events: ['MESSAGES_UPSERT', 'MESSAGES_UPDATE'] },
     });
   });
 
@@ -273,7 +273,7 @@ describe('GET /api/admin/tenants/:id/evolution-instance/qrcode', () => {
     expect(data.warning).toBeUndefined();
     expect(webhookCall?.url).toBe(`${EVOLUTION_API_URL}/webhook/set/cliente-novo-abc123`);
     expect(webhookCall?.body).toEqual({
-      webhook: { enabled: true, url: `${PUBLIC_BASE_URL}/api/webhooks/evolution`, events: ['MESSAGES_UPSERT'] },
+      webhook: { enabled: true, url: `${PUBLIC_BASE_URL}/api/webhooks/evolution`, events: ['MESSAGES_UPSERT', 'MESSAGES_UPDATE'] },
     });
   });
 

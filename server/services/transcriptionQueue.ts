@@ -434,8 +434,8 @@ async function generateAndSendAudioReply(
           const media = await executeApprovedMediaAction(tenantId, phone, mediaStorageConfig, result.deferredMediaAction, beforeAutomaticSend);
           if (!media.sent) throw new Error(media.error || 'Falha ao enviar mídia aprovada');
         }
-        await sendBubbles(channel, phone, bubblesToSend, async (bubbleText) => {
-          const outgoingId = `wa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        await sendBubbles(channel, phone, bubblesToSend, async (bubbleText, providerId) => {
+          const outgoingId = providerId || `wa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
           await recordOutgoingMessage(tenantId, phone, { type: 'text', text: bubbleText, timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }, 'ai', undefined, undefined, outgoingId);
           sentMessageIds.push(outgoingId);
           console.log(`🤖 [Resposta Automática] tenant=${tenantId} Enviado pra ${phone}: ${redactMessageForLog(bubbleText)} (agente: ${result.agent})`);

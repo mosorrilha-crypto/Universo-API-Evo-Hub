@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { LeadInfo } from '../../types';
+import { getAgendaEventDuration, makeAgendaWallClockInterval, toAgendaWallClock } from '../../lib/agendaWallClock';
 import { Calendar as CalendarIcon, X, Loader2, RefreshCw, PlusCircle, Search, UserPlus, ChevronLeft, ChevronRight, Check, ChevronUp, ChevronDown, List, Grid3x3, Pencil, Clock, Trash2, DollarSign, ExternalLink } from 'lucide-react';
 
 const PAYMENT_METHODS = ['PIX', 'Transferência Bancária', 'Cartão de Crédito', 'Boleto Bancário', 'Link WhatsApp'] as const;
@@ -191,7 +192,7 @@ function dayLabel(startIso: string): string {
 }
 
 function timeLabel(startIso: string): string {
-  return new Date(startIso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  return toAgendaWallClock(startIso).slice(11, 16);
 }
 
 /** "YYYY-MM-DD" local (não UTC) — chave de agrupamento por dia da grade do calendário. */
@@ -276,13 +277,6 @@ const EditableSummary: React.FC<{ event: UpcomingEvent; onEditSummary: (eventId:
   );
 };
 
-/** "YYYY-MM-DDTHH:mm" local, pro valor de um `<input type="datetime-local">` — não usa toISOString (que converte pra UTC). */
-function toDatetimeLocalValue(iso: string): string {
-  const d = new Date(iso);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 /**
  * Remarcar/excluir um evento já criado — pedido real (20/08/2026): "hoje não
  * consigo remarcar horário, editar ou excluir agendamento" pelo painel (só
@@ -303,7 +297,7 @@ const EventRowControls: React.FC<{
   const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const durationMs = event.endIso ? new Date(event.endIso).getTime() - new Date(event.startIso).getTime() : 60 * 60 * 1000;
+  const durationMinutes = getAgendaEventDuration(event.startIso, event.endIso);
 
   if (isRescheduling) {
     return (
@@ -315,11 +309,8 @@ const EventRowControls: React.FC<{
           setIsSaving(true);
           setError(null);
           try {
-            const newStart = new Date(draftStart);
-            const newEnd = new Date(newStart.getTime() + durationMs);
-            const pad = (n: number) => String(n).padStart(2, '0');
-            const toNaiveIso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
-            await onReschedule(event.id, toNaiveIso(newStart), toNaiveIso(newEnd));
+            const { startIso, endIso } = makeAgendaWallClockInterval(draftStart.slice(0, 10), draftStart.slice(11, 16), durationMinutes);
+            await onReschedule(event.id, startIso, endIso);
             setIsRescheduling(false);
           } catch (err: any) {
             setError(err.message || 'Não foi possível remarcar agora.');
@@ -352,7 +343,7 @@ const EventRowControls: React.FC<{
     <div className="flex-shrink-0 flex items-center gap-1">
       <button
         type="button"
-        onClick={() => { setDraftStart(toDatetimeLocalValue(event.startIso)); setIsRescheduling(true); }}
+        onClick={() => { setDraftStart(toAgendaWallClock(event.startIso).slice(0, 16)); setIsRescheduling(true); }}
         title="Remarcar"
         className="text-slate-500 hover:text-emerald-400 cursor-pointer"
       >

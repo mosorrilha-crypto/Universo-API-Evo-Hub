@@ -9,7 +9,8 @@ import { getDb } from '../services/db';
 import { evolutionMessageId } from '../services/evolutionMessageId';
 import { enqueueTranscriptionJob } from '../services/transcriptionQueue';
 import { recordIncomingMessage, recordOutgoingMessage, getConversation, markGeoRestricted, attachAdReferralIfMissing, updateConversationState, setConversationNameIfMissing, updateConversationInterest, shouldBlockForAdsOnlyMode, attachCatalogClickIfMatched, updateMessageText, markSpecialistInvoked, updateMessageMediaStatus, type StoredConversation } from '../services/conversationStore';
-import { emitAiReplyStatus } from '../services/conversationEvents';
+import { emitAiReplyStatus, emitMessageDelivery } from '../services/conversationEvents';
+import { evolutionDeliveryReceipt, metaDeliveryReceipt, persistDeliveryReceipt } from '../services/messageDeliveryStore';
 import { compensateApprovedCalendarExecution, executeApprovedCalendarActions, executeApprovedMediaAction, generateAutoReplyForText, getNowLocalNaive } from '../services/autoReply';
 import { localNaiveToUtcIso } from '../services/googleCalendar';
 import { markPendingFollowUp, clearPendingFollowUp } from '../services/pendingFollowUpStore';
@@ -483,8 +484,8 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
           // gerar o dela mesma) só pra poder correlacionar, no trace do agente,
           // quais mensagens de saída de verdade vieram desta decisão — nunca
           // usados pra nenhuma outra lógica de envio.
-          await sendBubbles(channel, phone, bubblesToSend, async (bubbleText) => {
-            const outgoingId = `wa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          await sendBubbles(channel, phone, bubblesToSend, async (bubbleText, providerId) => {
+            const outgoingId = providerId || `wa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
             await recordOutgoingMessage(tenantId, phone, { type: 'text', text: bubbleText, timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }, 'ai', undefined, undefined, outgoingId);
             sentMessageIds.push(outgoingId);
             console.log(`🤖 [Resposta Automática] tenant=${tenantId} Enviado pra ${phone}: ${redactMessageForLog(bubbleText)} (agente: ${result.agent})`);
@@ -1123,6 +1124,29 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
       const instance = body.instance || process.env.EVOLUTION_INSTANCE_NAME || 'WhatsApp Universo.ai';
       const data = body.data || body;
 
+      if (String(eventName).toLowerCase().replace(/_/g, '.') === 'messages.update') {
+        const explicitInstance = body.instance;
+        const supplied = req.headers.apikey ?? body.apikey;
+        if (!requireMetaSignature && typeof explicitInstance === 'string' && explicitInstance.length > 0 && explicitInstance.length <= 220
+          && typeof supplied === 'string' && supplied.length > 0 && supplied.length <= 512) {
+          const tenant = await resolveTenantByEvolutionInstance(explicitInstance, { evolutionApiUrl, evolutionApiKey, evolutionInstanceName });
+          const key = tenant.evolutionApiKey;
+          if (tenant.tenantId && !tenant.unknownChannel && tenant.evolutionInstanceName === explicitInstance && key) {
+            const actual = Buffer.from(supplied);
+            const expected = Buffer.from(key);
+            if (actual.length === expected.length && crypto.timingSafeEqual(actual, expected)) {
+              for (const item of Array.isArray(data) ? data : [data]) {
+                const receipt = evolutionDeliveryReceipt(explicitInstance, item);
+                if (receipt && await persistDeliveryReceipt(tenant.tenantId, receipt)) {
+                  emitMessageDelivery(tenant.tenantId, receipt.phone, receipt.id, receipt.status);
+                }
+              }
+            }
+          }
+        }
+        return res.status(200).json({ success: true });
+      }
+
       const parsedMessages = parseEvolutionWebhookPayload(body);
       const enqueued = await enqueueAudioMessages(parsedMessages);
 
@@ -1194,19 +1218,29 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
       // específico) ficava invisível pra sempre, mesmo com upload+send
       // retornando 200 na hora do envio (esse 200 só confirma que entrou na
       // fila, não que chegou de verdade no destinatário).
-      const statuses = value?.statuses;
-      if (Array.isArray(statuses) && statuses.length > 0) {
-        for (const status of statuses) {
-          const errors = Array.isArray(status?.errors) ? status.errors : [];
-          if (status?.status === 'failed' || errors.length > 0) {
-            console.warn('❌ [Webhook Meta WhatsApp] Falha reportada pra mensagem', {
-              status: status?.status,
-              messageId: status?.id,
-              recipientId: status?.recipient_id,
-              errors: JSON.stringify(errors).slice(0, 500),
-            });
-          } else {
-            console.log('📬 [Webhook Meta WhatsApp] Status de mensagem', { status: status?.status, messageId: status?.id, recipientId: status?.recipient_id });
+      // Delivery is evidence only from a signed Meta callback.
+      if (requireMetaSignature && appSecret && Array.isArray(body.entry)) {
+        for (const receivedEntry of body.entry) {
+          if (!Array.isArray(receivedEntry?.changes)) continue;
+          for (const change of receivedEntry.changes) {
+            const channel = change?.value?.metadata?.phone_number_id;
+            const statuses = change?.value?.statuses;
+            if (!Array.isArray(statuses)) continue;
+            const receipts = statuses.map(item => metaDeliveryReceipt(channel, item)).filter(Boolean);
+            if (!receipts.length) continue;
+            const tenant = await resolveTenantByPhoneNumberId(receipts[0]!.channel, { metaAccessToken, metaPhoneNumberId });
+            if (!tenant.tenantId || tenant.unknownChannel || tenant.metaPhoneNumberId !== receipts[0]!.channel) continue;
+            for (const receipt of receipts) {
+              if (receipt && await persistDeliveryReceipt(tenant.tenantId, receipt)) {
+                if (receipt.status === 'failed') {
+                  const report = statuses.find(item => item?.id === receipt.id && item?.status === 'failed');
+                  const codes = Array.isArray(report?.errors) ? report.errors.map((e: any) => e?.code)
+                    .filter((code: unknown) => typeof code === 'number' && Number.isSafeInteger(code)).slice(0, 5) : [];
+                  console.warn('❌ [Webhook Meta WhatsApp] Falha reportada pelo provedor', { status: receipt.status, messageId: receipt.id, codes });
+                }
+                emitMessageDelivery(tenant.tenantId, receipt.phone, receipt.id, receipt.status);
+              }
+            }
           }
         }
       }

@@ -311,9 +311,10 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
             )}
             {paymentReceived && (
               <div className="pl-6">
-                <label className="text-[11px] font-medium text-slate-400 block mb-1">Valor recebido (opcional — só se for diferente do preço do catálogo)</label>
+                <label className="text-[11px] font-medium text-slate-400 block mb-1">Valor efetivamente recebido (obrigatório)</label>
                 <input
                   type="number"
+                  required
                   min="0.01"
                   step="0.01"
                   placeholder="Ex: 50000"
@@ -322,7 +323,7 @@ export const ManualAppointmentModal: React.FC<ManualAppointmentModalProps> = ({
                   className="w-full px-3 py-1.5 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white focus:border-emerald-500 focus:outline-none"
                 />
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Em branco = usa o preço do catálogo no Financeiro. Preencha quando a cliente transferiu um valor diferente do combinado.
+                  Confira o comprovante: informe apenas o valor transferido, mesmo que seja só a seña.
                 </p>
               </div>
             )}

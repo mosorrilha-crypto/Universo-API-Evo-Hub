@@ -148,7 +148,7 @@ describe('POST /api/escalations/:id/resolve-payment — pré-reserva sem evento 
     const res = await fetch(`${baseUrl}/api/escalations/esc-1/resolve-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: PHONE, status: 'verified' }),
+      body: JSON.stringify({ phone: PHONE, status: 'verified', amountReceived: 50000 }),
     });
     expect(res.status).toBe(200);
     const data = await res.json();
@@ -177,7 +177,7 @@ describe('POST /api/escalations/:id/resolve-payment — pré-reserva sem evento 
     const res = await fetch(`${baseUrl}/api/escalations/esc-1/resolve-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: PHONE, status: 'verified' }),
+      body: JSON.stringify({ phone: PHONE, status: 'verified', amountReceived: 50000 }),
     });
     expect(res.status).toBe(409);
     expect(createCalendarEvent).not.toHaveBeenCalled();
@@ -210,7 +210,7 @@ describe('POST /api/escalations/:id/resolve-payment — pré-reserva sem evento 
     const res = await fetch(`${url}/api/escalations/esc-1/resolve-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: PHONE, status: 'verified' }),
+      body: JSON.stringify({ phone: PHONE, status: 'verified', amountReceived: 50000 }),
     });
     expect(res.status).toBe(503);
     const apptRow = supabase.__tables.appointments.find((a: any) => a.phone === PHONE);
@@ -262,7 +262,7 @@ describe('POST /api/escalations/:id/resolve-payment — pré-reserva sem evento 
     const res = await fetch(`${baseUrl}/api/escalations/esc-1/resolve-payment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: PHONE, status: 'verified' }),
+      body: JSON.stringify({ phone: PHONE, status: 'verified', amountReceived: 50000 }),
     });
     expect(res.status).toBe(200);
     expect(checkFreeBusy).not.toHaveBeenCalled();

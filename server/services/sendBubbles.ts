@@ -69,7 +69,7 @@ export async function sendBubbles(
   channel: OutboundChannel,
   to: string,
   bubbles: string[],
-  onBubbleSent: (text: string) => void | Promise<void>,
+  onBubbleSent: (text: string, outgoingId?: string) => void | Promise<void>,
   incomingMessageId?: string,
   phase: ConversationPhase = 'informacao',
   /** ms já gastos antes de chegar aqui (ex: chamada de roteamento) — descontado só da 1ª bolha, pra não somar a latência do router ao tempo total de resposta. */
@@ -117,23 +117,26 @@ export async function sendBubbles(
       const isLastBubble = index === bubbles.length - 1;
       if (isLastBubble && quickReplyOptions && !isEvolution && !isInstagram) {
         deliveryUncertain = true;
-        await sendWhatsAppInteractiveButtons(channel.phoneNumberId, channel.accessToken, to, quickReplyOptions.bodyText, quickReplyOptions.buttons);
+        const sent = await sendWhatsAppInteractiveButtons(channel.phoneNumberId, channel.accessToken, to, quickReplyOptions.bodyText, quickReplyOptions.buttons);
         deliveryUncertain = false;
         sentBubbles += 1;
-        await onBubbleSent(quickReplyOptions.bodyText);
+        if (sent?.messageId) await onBubbleSent(quickReplyOptions.bodyText, sent.messageId);
+        else await onBubbleSent(quickReplyOptions.bodyText);
         continue;
       }
       deliveryUncertain = true;
+      let outgoingId: string | undefined;
       if (isEvolution) {
-        await sendEvolutionTextMessage(channel.evolutionInstanceName, channel.evolutionApiUrl, channel.evolutionApiKey, to, bubble);
+        outgoingId = await sendEvolutionTextMessage(channel.evolutionInstanceName, channel.evolutionApiUrl, channel.evolutionApiKey, to, bubble);
       } else if (isInstagram) {
         await sendInstagramTextMessage(channel.instagramAccountId, channel.accessToken, to, bubble);
       } else {
-        await sendWhatsAppTextMessage(channel.phoneNumberId, channel.accessToken, to, bubble);
+        outgoingId = await sendWhatsAppTextMessage(channel.phoneNumberId, channel.accessToken, to, bubble);
       }
       deliveryUncertain = false;
       sentBubbles += 1;
-      await onBubbleSent(bubble);
+      if (outgoingId) await onBubbleSent(bubble, outgoingId);
+      else await onBubbleSent(bubble);
     }
   } catch (error) {
     if (error instanceof AutoReplyInterruptedError) {

@@ -60,6 +60,7 @@ import { LoginModal } from './components/LoginModal';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { setUnauthorizedHandler, apiFetch, setTenantOverride } from './lib/apiClient';
 import { ACTIVE_TAB_STORAGE_KEY, parseStoredActiveTab } from './lib/activeTab';
+import { startVisiblePolling } from './lib/visiblePolling';
 import { hasRoleAtLeast } from './lib/roles';
 import {
   EMPTY_TENANT_NAVIGATION_CAPABILITIES,
@@ -995,7 +996,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     const fetchCrmLeads = () => {
-      apiFetch('/api/crm/leads')
+      return apiFetch('/api/crm/leads')
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (!data?.leads || cancelled) return;
@@ -1035,9 +1036,8 @@ export const App: React.FC = () => {
         })
         .catch(() => {});
     };
-    fetchCrmLeads();
-    const interval = setInterval(fetchCrmLeads, 8000);
-    return () => { cancelled = true; clearInterval(interval); };
+    const stop = startVisiblePolling(fetchCrmLeads, 8000);
+    return () => { cancelled = true; stop(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTenant.id]);
 
@@ -1051,7 +1051,7 @@ export const App: React.FC = () => {
     }
     let cancelled = false;
     const fetchFinancialTransactions = () => {
-      apiFetch('/api/financial/transactions')
+      return apiFetch('/api/financial/transactions')
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (!data?.transactions || cancelled) return;
@@ -1068,9 +1068,8 @@ export const App: React.FC = () => {
         })
         .catch(() => {});
     };
-    fetchFinancialTransactions();
-    const interval = setInterval(fetchFinancialTransactions, 8000);
-    return () => { cancelled = true; clearInterval(interval); };
+    const stop = startVisiblePolling(fetchFinancialTransactions, 8000);
+    return () => { cancelled = true; stop(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTenant.id, canSeeFinancial]);
 
@@ -1093,7 +1092,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     const fetchEscalations = () => {
-      apiFetch('/api/escalations?includeArchived=true')
+      return apiFetch('/api/escalations?includeArchived=true')
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (!data?.escalations || cancelled) return;
@@ -1101,9 +1100,8 @@ export const App: React.FC = () => {
         })
         .catch(() => {});
     };
-    fetchEscalations();
-    const interval = setInterval(fetchEscalations, 8000);
-    return () => { cancelled = true; clearInterval(interval); };
+    const stop = startVisiblePolling(fetchEscalations, 8000);
+    return () => { cancelled = true; stop(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTenant.id]);
 
@@ -1273,12 +1271,12 @@ export const App: React.FC = () => {
   // produto, 12/08/2026) — antes existiam dois lugares desconectados pro
   // mesmo caso: o banner Confirmar/Rejeitar dentro da conversa, e este
   // escalonamento gerado automaticamente pro mesmo comprovante.
-  const handleResolvePaymentEscalation = async (id: string, phone: string, status: 'verified' | 'rejected', reply?: string) => {
+  const handleResolvePaymentEscalation = async (id: string, phone: string, status: 'verified' | 'rejected', reply?: string, amountReceived?: number, totalAmount?: number) => {
     try {
       const res = await apiFetch(`/api/escalations/${encodeURIComponent(id)}/resolve-payment`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone, status, reply }),
+        body: JSON.stringify({ phone, status, reply, amountReceived, totalAmount }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -1290,13 +1288,24 @@ export const App: React.FC = () => {
       } else if (data.outcome?.sent) {
         showToast(status === 'verified' ? 'Pagamento confirmado e cliente avisado.' : 'Pagamento rejeitado e cliente avisado do motivo.');
       } else if (status === 'verified') {
-        showToast('Pagamento confirmado.');
+        const payment = data.payment;
+        if (payment) {
+          const money = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: activeTenant.currency || 'PYG' });
+          const received = money.format(payment.amountReceived);
+          showToast(payment.remainingAmount === null
+            ? `Recebido: ${received}. Total acordado não informado.`
+            : `Recebido: ${received}. Saldo: ${money.format(payment.remainingAmount)}.`);
+        } else {
+          showToast(data.alreadyVerified ? 'Este pagamento já estava confirmado.' : 'Pagamento confirmado.');
+        }
       } else {
         showToast('Pagamento rejeitado.');
       }
+      return true;
     } catch (err) {
       console.error('Falha ao resolver verificação de pagamento:', err);
-      showToast('Não foi possível registrar a verificação de pagamento agora — tente de novo.');
+      showToast(err instanceof Error ? err.message : 'Não foi possível concluir a verificação.');
+      return false;
     }
   };
 

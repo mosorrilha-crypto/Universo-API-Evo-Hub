@@ -210,7 +210,12 @@ export function createGoogleCalendarRouter({ authenticateToken, isAgendaModuleEn
         return {
           ...e,
           completed: completedIds.has(e.id),
-          payment: financialModuleEnabled && payment ? { amount: payment.amount, paymentMethod: payment.paymentMethod, status: payment.status } : null,
+          payment: financialModuleEnabled && payment ? {
+            amount: payment.amount,
+            paymentMethod: payment.paymentMethod,
+            status: payment.status,
+            ...(payment.verifiedPaymentAt ? { verifiedPaymentAt: payment.verifiedPaymentAt, appointmentTotalAmount: payment.appointmentTotalAmount } : {}),
+          } : null,
         };
       }),
     });
@@ -242,7 +247,7 @@ export function createGoogleCalendarRouter({ authenticateToken, isAgendaModuleEn
     if (!appointment) {
       return res.status(404).json({ error: 'Nenhum agendamento encontrado pra esse evento.' });
     }
-    const conversation = await getConversation(tenantId, appointment.phone);
+    const conversation = await getConversation(tenantId, appointment.phone, { onlyName: true });
 
     try {
       const transaction = await createFinancialTransaction(tenantId, {

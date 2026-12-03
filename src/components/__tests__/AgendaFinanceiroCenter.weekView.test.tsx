@@ -9,6 +9,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgendaFinanceiroCenter } from '../AgendaFinanceiroCenter';
+import { toAgendaWallClock } from '../../lib/agendaWallClock';
 import type { FinancialTransaction, LeadInfo, UserProfile } from '../../types';
 
 vi.mock('../../contexts/AppPreferencesContext', () => ({
@@ -60,7 +61,7 @@ describe('AgendaFinanceiroCenter — seletor Semana/Mês', () => {
   });
 
   it('troca pra visão de Semana ao tocar no botão e mostra um compromisso posicionado por horário', async () => {
-    const today = new Date();
+    const today = new Date(`${toAgendaWallClock(new Date()).slice(0, 10)}T12:00:00`);
     const startIso = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 10, 0, 0).toISOString();
     const endIso = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 11, 0, 0).toISOString();
     api.apiFetch.mockResolvedValue({
@@ -91,7 +92,7 @@ describe('AgendaFinanceiroCenter — seletor Semana/Mês', () => {
   });
 
   it('abre a edição do compromisso ao tocar no bloco da grade de semana', async () => {
-    const today = new Date();
+    const today = new Date(`${toAgendaWallClock(new Date()).slice(0, 10)}T12:00:00`);
     const startIso = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 14, 0, 0).toISOString();
     api.apiFetch.mockResolvedValue({
       ok: true,

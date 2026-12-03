@@ -154,7 +154,7 @@ describe('GET /api/knowledge-base/images/:imageId', () => {
   it('manda Cache-Control privado (id estável, não muda sem reupload)', async () => {
     const res = await fetch(`${baseUrl}/api/knowledge-base/images/image-existing`);
     expect(res.headers.get('cache-control')).toBe('private, max-age=3600');
-    expect(res.headers.get('vary')).toBe('Authorization');
+    expect(res.headers.get('vary')).toBe('Authorization, X-Tenant-Id');
   });
 
   it('404 quando a imagem não existe', async () => {
@@ -180,6 +180,13 @@ describe('DELETE /api/knowledge-base/images/:imageId', () => {
     const res = await fetch(`${baseUrl}/api/knowledge-base/images/image-ja-apagada`, { method: 'DELETE' });
     expect(res.status).toBe(200);
     expect(deleteKnowledgeBaseImage).toHaveBeenCalledTimes(1);
+  });
+
+  it('trata referência legada como imutável ao desvincular do editor', async () => {
+    const id = 'legacy-kb-' + 'c'.repeat(64);
+    const res = await fetch(`${baseUrl}/api/knowledge-base/images/${id}`, { method: 'DELETE' });
+    expect(res.status).toBe(200);
+    expect(deleteKnowledgeBaseImage).not.toHaveBeenCalled();
   });
 
   it('rejeita imageId em formato inesperado antes de chegar no Storage (achado do CodeQL)', async () => {
