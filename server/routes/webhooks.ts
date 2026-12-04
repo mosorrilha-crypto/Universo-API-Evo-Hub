@@ -1,3 +1,5 @@
+import { isExplicitReceptionAppointment } from '../services/receptionIntent';
+import { getReceptionGuards, getReceptionHistoryBefore, getReceptionMessageAnchor, usesReceptionHistory } from '../services/receptionHistory';
 import { mayHaveDelivered } from '../services/sendBubbles';
 import { AutoReplyInterruptedError, createAutoReplyInterruptionGuard } from '../services/autoReplyInterruption';
 import { isOperatorActivelyEngaged } from '../services/operatorEngagement';
@@ -108,7 +110,8 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
       if (await isAgentPaused(tenantId)) return;
       // Exclui as mensagens que acabaram de ser agrupadas pelo buffer (já
       // registradas individualmente antes do flush) — o resto é histórico real.
-      const conversation = await getConversation(tenantId, phone);
+      const reception = isEvolution && usesReceptionHistory(tenantId) ? await getReceptionGuards(tenantId, phone) : null;
+      let conversation = reception?.conversation ?? await getConversation(tenantId, phone);
       const beforeAutomaticSend = createAutoReplyInterruptionGuard(tenantId, phone, conversation);
       // Conversas que o operador iniciou manualmente (por exemplo, com um
       // fornecedor, parceiro ou contato pessoal) não são leads até que o
@@ -118,7 +121,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
       // inadequada. O primeiro lead real ainda pode iniciar uma conversa
       // normalmente porque a mensagem atual é registrada antes deste ponto e
       // o histórico anterior permanece vazio.
-      const firstHistoricalMessage = conversation?.messages?.[0];
+      const firstHistoricalMessage = reception ? reception.firstMessage : conversation?.messages?.[0];
       if (
         firstHistoricalMessage?.sender === 'agent'
         && firstHistoricalMessage.sentBy === 'operator'
@@ -174,6 +177,34 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
       // gate de ads_only abaixo (ver comentário na própria função).
       await attachCatalogClickIfMatched(tenantId, phone, text);
       if (await shouldBlockForAdsOnlyMode(tenantId, phone, text)) return;
+      // A named, explicit appointment request can go straight to the reception
+      // queue. Other messages still pass through the existing leads-only model.
+      if (reception && isExplicitReceptionAppointment(text)) {
+        const anchor = await getReceptionMessageAnchor(tenantId, reception.id, messageId);
+        const originalTime = anchor ? Date.parse(anchor.created_at) : NaN;
+        const lastOperator = reception.conversation.messages[0];
+        if (lastOperator && Date.parse(lastOperator.timestamp) >= originalTime) return;
+        const ageMs = Date.now() - originalTime;
+        const handoff = await logEscalation(tenantId, phone, contactName,
+          'Recepção: pedido explícito de consulta ou avaliação de fisioterapia, aguardando equipe.',
+          undefined, 'general', { sourceKey: `reception-appointment:${phone}` });
+        emitAiReplyStatus(tenantId, phone, 'awaiting_human');
+        // Never send a new acknowledgement on an old or unknown event from the provider.
+        if (handoff.occurrenceCount === 1 && ageMs >= 0 && ageMs <= 10 * 60_000) {
+          try {
+            await sendBubbles(channel, phone, ['Recebi seu pedido de agendamento e encaminhei para a recepção. A equipe continua o atendimento por aqui.'],
+              async (reply, outgoingId) => {
+                await persistOutgoingMessage(tenantId, phone, { type: 'text', text: reply, timestamp: new Date().toISOString() },
+                  'ai', undefined, undefined, outgoingId);
+              }, messageId, 'abertura', 0, undefined, beforeAutomaticSend);
+          } catch (error) {
+            if (!(error instanceof AutoReplyInterruptedError)) {
+              console.warn('⚠️ [Recepção] confirmação não concluída; pedido mantido na fila', { tenantId });
+            }
+          }
+        }
+        return;
+      }
       const runtimeKnowledgeBase = await getRuntimeKnowledgeBase(tenantId);
       const kb = runtimeKnowledgeBase.knowledgeBase;
       logStructured({
@@ -202,9 +233,12 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
       // ciclo espera a vez. Cai pro corte antigo por contagem só quando
       // firstMessageId não foi informado ou não é encontrado no histórico
       // (ex.: recuperação de um buffer persistido de antes desta correção).
+      // The buffered message anchors the context even when new messages arrive while queued.
+      const shortHistory = reception ? await getReceptionHistoryBefore(tenantId, reception.id, firstMessageId) : null;
+      if (reception && shortHistory === null) conversation = await getConversation(tenantId, phone);
       const allMessages = conversation?.messages;
       const cutoffIndex = firstMessageId && allMessages ? allMessages.findIndex((m) => m.id === firstMessageId) : -1;
-      const history = !allMessages ? undefined : cutoffIndex !== -1 ? allMessages.slice(0, cutoffIndex) : allMessages.slice(0, -historyExclude);
+      const history = shortHistory ?? (!allMessages ? undefined : cutoffIndex !== -1 ? allMessages.slice(0, cutoffIndex) : allMessages.slice(0, -historyExclude));
       // Sinaliza pro painel (SSE) que a IA começou a processar a última
       // mensagem — ver emitAiReplyStatus em conversationEvents.ts. Emitido só
       // depois de todos os gates de silêncio acima (agente pausado, lead
@@ -270,7 +304,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
         // (Mensagem de Primeiro Contato fixa/operador podem ter escrito
         // antes sem nunca chamar o especialista).
         const specialistInvokedBefore = !!conversation?.specialistInvokedAt;
-        let result = await generateAutoReplyForText(tenantId, getAi!(), text, contactName, kbContext, history, phone, calendarConfig, segment, mediaConfig, messageId, conversation?.adHeadline, pendingGuidance?.operatorReply, groqApiKey, historyExclude, isCampaignEntry, specialistInvokedBefore);
+        let result = await generateAutoReplyForText(tenantId, getAi!(), text, contactName, kbContext, history, phone, reception ? undefined : calendarConfig, segment, reception ? undefined : mediaConfig, messageId, conversation?.adHeadline, pendingGuidance?.operatorReply, groqApiKey, historyExclude, isCampaignEntry, specialistInvokedBefore);
         await markSpecialistInvoked(tenantId, phone);
 
         // TASK-0418 (achado real, ver messageBuffer.ts/takePendingBufferTexts):
@@ -291,7 +325,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
             text = [text, ...pendingExtra.texts].join('\n');
             messageId = pendingExtra.lastMessageId;
             historyExclude += pendingExtra.texts.length;
-            result = await generateAutoReplyForText(tenantId, getAi!(), text, contactName, kbContext, history, phone, calendarConfig, segment, mediaConfig, messageId, conversation?.adHeadline, pendingGuidance?.operatorReply, groqApiKey, historyExclude, isCampaignEntry, specialistInvokedBefore);
+            result = await generateAutoReplyForText(tenantId, getAi!(), text, contactName, kbContext, history, phone, reception ? undefined : calendarConfig, segment, reception ? undefined : mediaConfig, messageId, conversation?.adHeadline, pendingGuidance?.operatorReply, groqApiKey, historyExclude, isCampaignEntry, specialistInvokedBefore);
             await markSpecialistInvoked(tenantId, phone);
           }
         }
@@ -596,7 +630,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
         queueLeadSheetSync(tenantId, calendarConfig, {
           phone,
           name: contactName,
-          firstContactIso: conversation?.messages?.[0]?.timestamp || new Date().toISOString(),
+          firstContactIso: (reception ? reception.firstMessage : conversation?.messages?.[0])?.timestamp || new Date().toISOString(),
           interest: result.interestedService || conversation?.interest || conversation?.adHeadline,
           scheduled: !!appointmentForSheet,
         });

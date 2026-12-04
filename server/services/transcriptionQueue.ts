@@ -1,3 +1,4 @@
+import { getReceptionGuards, getReceptionHistoryBefore, usesReceptionHistory } from './receptionHistory';
 import { updateAgentTurnTraceOutcome } from './agentTurnTraceStore';
 import { mayHaveDelivered } from './sendBubbles';
 import { AutoReplyInterruptedError, createAutoReplyInterruptionGuard } from './autoReplyInterruption';
@@ -248,7 +249,8 @@ async function generateAndSendAudioReply(
   const mediaStorageConfig = { ...mediaConfig, supabaseUrl: deps.supabaseUrl, supabaseKey: deps.supabaseKey };
   await runExclusive(tenantId, phone, async () => {
     if (await isAgentPaused(tenantId)) return;
-    const conversation = await getConversation(tenantId, phone);
+    const reception = isEvolution && usesReceptionHistory(tenantId) ? await getReceptionGuards(tenantId, phone) : null;
+    let conversation = reception?.conversation ?? await getConversation(tenantId, phone);
     // Mesmo bloqueio por lead individual do caminho de texto (ver
     // webhooks.ts triggerAutoReply) — um lead bloqueado não deve
     // receber resposta automática nem quando manda áudio.
@@ -267,9 +269,12 @@ async function generateAndSendAudioReply(
     // correto mesmo com mensagem nova chegando enquanto o lote esperava a
     // janela de silêncio; cai no corte antigo por posição só se o id não
     // for encontrado.
+    // The buffered message anchors the context even when new messages arrive while queued.
+    const shortHistory = reception ? await getReceptionHistoryBefore(tenantId, reception.id, firstMessageId) : null;
+    if (reception && shortHistory === null) conversation = await getConversation(tenantId, phone);
     const allMessages = conversation?.messages;
     const cutoffIndex = allMessages ? allMessages.findIndex((m) => m.id === firstMessageId) : -1;
-    const history = !allMessages ? undefined : cutoffIndex !== -1 ? allMessages.slice(0, cutoffIndex) : allMessages.slice(0, -messageCountArg);
+    const history = shortHistory ?? (!allMessages ? undefined : cutoffIndex !== -1 ? allMessages.slice(0, cutoffIndex) : allMessages.slice(0, -messageCountArg));
     // Mesmo sinal pro painel do caminho de texto (ver triggerAutoReply em webhooks.ts).
     emitAiReplyStatus(tenantId, phone, 'generating');
     // TASK-0432 — mesmo princípio do caminho de texto (webhooks.ts): marca
@@ -301,7 +306,7 @@ async function generateAndSendAudioReply(
         phone,
         undefined,
         segment,
-        mediaStorageConfig,
+        reception ? undefined : mediaStorageConfig,
         lastMessageId,
         undefined,
         undefined,
@@ -337,7 +342,7 @@ async function generateAndSendAudioReply(
             phone,
             undefined,
             segment,
-            mediaStorageConfig,
+            reception ? undefined : mediaStorageConfig,
             lastMessageId,
             undefined,
             undefined,
