@@ -20,7 +20,7 @@ import { getKnowledgeBaseVideo } from './knowledgeBaseVideoStore';
 import { resolveKnowledgeBaseImageBinary } from './knowledgeBaseImageStore';
 import { getGlobalPromptLayerOverride, DEFAULT_GLOBAL_LAYER } from './globalPromptStore';
 import { resolveEffectiveGlobalLayer } from './tenantPromptLayerStore';
-import { recordOutgoingMessage, getConversationCtwaClid, getConversation } from './conversationStore';
+import { persistOutgoingMessage, getConversationCtwaClid, getConversation } from './conversationStore';
 import { saveMediaImage } from './mediaImageStore';
 import { fireMetaCapiEventForTenant } from './metaCapiService';
 import { getCachedSystemInstruction, invalidateAllSystemInstructionCaches } from './geminiSystemInstructionCache';
@@ -2241,7 +2241,7 @@ Só decida enviar_foto_exemplo ou enviar_video_exemplo se o cliente pediu explic
     }
 
     // TASK-0241: o envio de verdade (upload + sendMediaMessage +
-    // recordOutgoingMessage) foi movido pra executeApprovedMediaAction,
+    // persistOutgoingMessage) foi movido pra executeApprovedMediaAction,
     // chamado só DEPOIS que o revisor pré-envio aprovar o texto que
     // acompanha este vídeo — nunca mais aqui, durante a geração do
     // rascunho. Só resolve o binário aqui (etapa que já pode falhar sozinha,
@@ -2338,7 +2338,7 @@ export async function executeApprovedMediaAction(
 
     const mediaMessageId = `wa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     await saveMediaImage(mediaConfig.supabaseUrl, mediaConfig.supabaseKey, mediaMessageId, action.buffer.toString('base64'), action.mimeType);
-    await recordOutgoingMessage(tenantId, phone, {
+    await persistOutgoingMessage(tenantId, phone, {
       type: action.kind === 'video' ? 'file' : 'image',
       text: action.marker,
       timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),

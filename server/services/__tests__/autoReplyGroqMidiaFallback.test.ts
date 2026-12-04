@@ -13,11 +13,11 @@ import type { GoogleGenAI } from '@google/genai';
 
 const uploadWhatsAppMedia = vi.fn(async () => 'media-id-123');
 const sendWhatsAppMediaMessage = vi.fn(async () => undefined);
-const recordOutgoingMessage = vi.fn(async (..._args: any[]) => ({}) as any);
+const persistOutgoingMessage = vi.fn(async (..._args: any[]) => ({}) as any);
 const PRODUCT_WITH_PHOTO = { name: 'Microlips', price: 'Gs 500.000', exampleImageBase64: 'data:image/jpeg;base64,QQ==', exampleImageMimeType: 'image/jpeg' };
 
 vi.mock('../metaSend', () => ({ uploadWhatsAppMedia, sendWhatsAppMediaMessage }));
-vi.mock('../conversationStore', () => ({ recordOutgoingMessage }));
+vi.mock('../conversationStore', () => ({ persistOutgoingMessage }));
 vi.mock('../knowledgeBaseStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../knowledgeBaseStore')>();
   return { ...actual,
@@ -44,7 +44,7 @@ afterEach(() => {
   global.fetch = originalFetch;
   uploadWhatsAppMedia.mockClear();
   sendWhatsAppMediaMessage.mockClear();
-  recordOutgoingMessage.mockClear();
+  persistOutgoingMessage.mockClear();
 });
 
 function fakeGemini() {

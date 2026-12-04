@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { GoogleGenAI } from '@google/genai';
 
 vi.mock('../metaSend', () => ({ uploadWhatsAppMedia: vi.fn(), sendWhatsAppMediaMessage: vi.fn() }));
-vi.mock('../conversationStore', () => ({ recordOutgoingMessage: vi.fn(async () => ({}) as any) }));
+vi.mock('../conversationStore', () => ({ persistOutgoingMessage: vi.fn(async () => ({}) as any) }));
 vi.mock('../knowledgeBaseStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../knowledgeBaseStore')>();
   return { ...actual,

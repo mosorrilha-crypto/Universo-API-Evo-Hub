@@ -5,7 +5,7 @@ import { isOperatorActivelyEngaged } from './operatorEngagement';
 import type { GoogleGenAI } from '@google/genai';
 import { transcribeAudio, isRealTranscriptionSource, type TranscribeAudioOutcome } from './geminiTranscription';
 import { downloadMetaMedia, downloadEvolutionMedia } from './mediaDownload';
-import { updateMessageText, updateMessageMediaStatus, recordOutgoingMessage, getConversation, markGeoRestricted, shouldBlockForAdsOnlyMode, attachCatalogClickIfMatched, markSpecialistInvoked } from './conversationStore';
+import { updateMessageText, updateMessageMediaStatus, persistOutgoingMessage, getConversation, markGeoRestricted, shouldBlockForAdsOnlyMode, attachCatalogClickIfMatched, markSpecialistInvoked } from './conversationStore';
 import { emitAiReplyStatus } from './conversationEvents';
 import { saveMediaImage } from './mediaImageStore';
 import { sendBubbles, type OutboundChannel } from './sendBubbles';
@@ -436,7 +436,7 @@ async function generateAndSendAudioReply(
         }
         await sendBubbles(channel, phone, bubblesToSend, async (bubbleText, providerId) => {
           const outgoingId = providerId || `wa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-          await recordOutgoingMessage(tenantId, phone, { type: 'text', text: bubbleText, timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }, 'ai', undefined, undefined, outgoingId);
+          await persistOutgoingMessage(tenantId, phone, { type: 'text', text: bubbleText, timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }, 'ai', undefined, undefined, outgoingId);
           sentMessageIds.push(outgoingId);
           console.log(`🤖 [Resposta Automática] tenant=${tenantId} Enviado pra ${phone}: ${redactMessageForLog(bubbleText)} (agente: ${result.agent})`);
         }, lastMessageId, result.phase, result.routerElapsedMs, result.quickReplyOptions, beforeAutomaticSend);

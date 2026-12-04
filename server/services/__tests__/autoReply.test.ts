@@ -13,7 +13,7 @@ import { invalidateAllSystemInstructionCaches } from '../geminiSystemInstruction
 const uploadWhatsAppMedia = vi.fn(async () => 'media-id-123');
 const sendWhatsAppMediaMessage = vi.fn(async () => undefined);
 const sendEvolutionMediaMessage = vi.fn(async () => undefined);
-const recordOutgoingMessage = vi.fn(async (..._args: any[]) => ({}) as any);
+const persistOutgoingMessage = vi.fn(async (..._args: any[]) => ({}) as any);
 const PRODUCT_WITH_PHOTO = { name: 'Microlips', price: 'Gs 500.000', exampleImageBase64: 'data:image/jpeg;base64,QQ==', exampleImageMimeType: 'image/jpeg' };
 const PRODUCT_WITH_VIDEO = { name: 'Efecto Volumen Brasileño', price: 'Gs 200.000', exampleVideoId: 'video-1', exampleVideoMimeType: 'video/mp4', exampleVideoFileName: 'volumen.mp4' };
 const getKnowledgeBase = vi.fn(async () => ({ products: [PRODUCT_WITH_PHOTO, PRODUCT_WITH_VIDEO] }));
@@ -43,7 +43,7 @@ const isLeadsOnlyMode = vi.fn(async (..._args: any[]) => false);
 vi.mock('../agentStatus', () => ({ isLeadsOnlyMode }));
 vi.mock('../metaSend', () => ({ uploadWhatsAppMedia, sendWhatsAppMediaMessage }));
 vi.mock('../evolutionSend', () => ({ sendEvolutionMediaMessage }));
-vi.mock('../conversationStore', () => ({ recordOutgoingMessage }));
+vi.mock('../conversationStore', () => ({ persistOutgoingMessage }));
 const findProductMatch = vi.fn((kb: { products: { name: string }[] } | null, name: string) => {
   const normalized = name.trim().toLowerCase();
   const product = kb?.products?.find((p) => p.name.trim().toLowerCase() === normalized);
@@ -619,7 +619,7 @@ describe('generateAutoReplyForText — ferramenta de envio de foto (Epic 4.5.2)'
   it('planeja o envio da foto real via Meta (não envia ainda) quando o modelo decide chamar a ferramenta', async () => {
     uploadWhatsAppMedia.mockClear();
     sendWhatsAppMediaMessage.mockClear();
-    recordOutgoingMessage.mockClear();
+    persistOutgoingMessage.mockClear();
     saveMediaImage.mockClear();
     const { ai } = makeFakeAiWithPhotoTool(true);
 
@@ -631,7 +631,7 @@ describe('generateAutoReplyForText — ferramenta de envio de foto (Epic 4.5.2)'
     expect(result).not.toBeNull();
     expect(uploadWhatsAppMedia).not.toHaveBeenCalled();
     expect(sendWhatsAppMediaMessage).not.toHaveBeenCalled();
-    expect(recordOutgoingMessage).not.toHaveBeenCalled();
+    expect(persistOutgoingMessage).not.toHaveBeenCalled();
     expect(saveMediaImage).not.toHaveBeenCalled();
 
     expect(result?.deferredMediaAction).toMatchObject({ kind: 'foto', mediaName: 'Microlips', mimeType: 'image/jpeg' });
@@ -718,7 +718,7 @@ describe('generateAutoReplyForText — ferramenta de envio de foto (Epic 4.5.2)'
   it('ainda envia a foto quando o roteador classifica a mensagem como "agendamento"', async () => {
     uploadWhatsAppMedia.mockClear();
     sendWhatsAppMediaMessage.mockClear();
-    recordOutgoingMessage.mockClear();
+    persistOutgoingMessage.mockClear();
     const calls: any[] = [];
     const ai = {
       models: {
@@ -948,7 +948,7 @@ describe('executeApprovedMediaAction (TASK-0241)', () => {
   it('envia a mídia planejada via Meta, salva o binário e grava a mensagem, só quando chamada explicitamente', async () => {
     uploadWhatsAppMedia.mockClear();
     sendWhatsAppMediaMessage.mockClear();
-    recordOutgoingMessage.mockClear();
+    persistOutgoingMessage.mockClear();
     saveMediaImage.mockClear();
 
     const action = { kind: 'foto' as const, mediaName: 'Microlips', marker: '📷 Foto de exemplo: Microlips', buffer: Buffer.from('foto-bytes'), mimeType: 'image/jpeg', filename: 'Microlips.jpg' };
@@ -958,7 +958,7 @@ describe('executeApprovedMediaAction (TASK-0241)', () => {
     expect(uploadWhatsAppMedia).toHaveBeenCalledWith('pn-1', 'tok-1', action.buffer, 'image/jpeg', 'Microlips.jpg');
     expect(sendWhatsAppMediaMessage).toHaveBeenCalledWith('pn-1', 'tok-1', '595981234567', 'media-id-123', 'image/jpeg', 'Microlips');
     expect(saveMediaImage).toHaveBeenCalledTimes(1);
-    expect(recordOutgoingMessage).toHaveBeenCalledWith(
+    expect(persistOutgoingMessage).toHaveBeenCalledWith(
       'tenant-a', '595981234567',
       expect.objectContaining({ type: 'image', text: '📷 Foto de exemplo: Microlips' }),
       'ai', undefined, undefined, expect.any(String),
@@ -1004,7 +1004,7 @@ describe('generateAutoReplyForText — ferramenta de envio de vídeo (paridade c
   it('planeja o envio do vídeo real via Meta (busca o binário no Storage, não envia ainda) quando o modelo decide chamar a ferramenta', async () => {
     uploadWhatsAppMedia.mockClear();
     sendWhatsAppMediaMessage.mockClear();
-    recordOutgoingMessage.mockClear();
+    persistOutgoingMessage.mockClear();
     getKnowledgeBaseVideo.mockClear();
     saveMediaImage.mockClear();
     const { ai } = makeFakeAiWithVideoTool(true);
@@ -1018,7 +1018,7 @@ describe('generateAutoReplyForText — ferramenta de envio de vídeo (paridade c
     expect(getKnowledgeBaseVideo).toHaveBeenCalledWith('https://fake.supabase.co', 'fake-key', 'tenant-a', 'video-1');
     expect(uploadWhatsAppMedia).not.toHaveBeenCalled();
     expect(sendWhatsAppMediaMessage).not.toHaveBeenCalled();
-    expect(recordOutgoingMessage).not.toHaveBeenCalled();
+    expect(persistOutgoingMessage).not.toHaveBeenCalled();
     expect(saveMediaImage).not.toHaveBeenCalled();
 
     expect(result?.deferredMediaAction).toMatchObject({ kind: 'video', mediaName: 'Efecto Volumen Brasileño', mimeType: 'video/mp4', filename: 'volumen.mp4' });
