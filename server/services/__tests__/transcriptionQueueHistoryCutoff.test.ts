@@ -29,7 +29,7 @@ const attachCatalogClickIfMatched = vi.fn(async () => {});
 const shouldBlockForAdsOnlyMode = vi.fn(async () => false);
 vi.mock('../conversationStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../conversationStore')>();
-  return { ...actual, getConversation, updateMessageMediaStatus: vi.fn(async () => {}), updateMessageText, attachCatalogClickIfMatched, shouldBlockForAdsOnlyMode, markGeoRestricted: vi.fn(async () => {}), recordOutgoingMessage: vi.fn(async () => {}) };
+  return { ...actual, getConversation, updateMessageMediaStatus: vi.fn(async () => {}), updateMessageText, attachCatalogClickIfMatched, shouldBlockForAdsOnlyMode, markGeoRestricted: vi.fn(async () => {}), persistOutgoingMessage: vi.fn(async () => {}) };
 });
 
 vi.mock('../conversationEvents', () => ({ emitAiReplyStatus: vi.fn() }));

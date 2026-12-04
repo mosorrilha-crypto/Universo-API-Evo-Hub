@@ -36,7 +36,7 @@ vi.mock('../appointmentStore', () => ({
 }));
 vi.mock('../conversationStore', () => ({
   getConversationCtwaClid: vi.fn(async () => null),
-  recordOutgoingMessage: vi.fn(async () => ({}) as any),
+  persistOutgoingMessage: vi.fn(async () => ({}) as any),
 }));
 vi.mock('../knowledgeBaseStore', async () => {
   const actual = await vi.importActual<typeof import('../knowledgeBaseStore')>('../knowledgeBaseStore');

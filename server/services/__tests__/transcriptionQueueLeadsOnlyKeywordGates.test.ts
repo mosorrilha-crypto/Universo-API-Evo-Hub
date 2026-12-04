@@ -28,7 +28,7 @@ vi.mock('../conversationStore', async (importOriginal) => {
     attachCatalogClickIfMatched: vi.fn(async () => {}),
     shouldBlockForAdsOnlyMode: vi.fn(async () => false),
     markGeoRestricted: vi.fn(async () => {}),
-    recordOutgoingMessage: vi.fn(async () => {}),
+    persistOutgoingMessage: vi.fn(async () => {}),
     markSpecialistInvoked: vi.fn(async () => {}),
   };
 });

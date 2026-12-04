@@ -7,7 +7,7 @@ const uploadWhatsAppMedia = vi.fn(async () => 'media-id-123');
 const sendWhatsAppMediaMessage = vi.fn(async () => undefined);
 const sendEvolutionTextMessage = vi.fn(async () => undefined);
 const sendEvolutionMediaMessage = vi.fn(async () => undefined);
-const recordOutgoingMessage = vi.fn(async (..._args: any[]) => ({}) as any);
+const persistOutgoingMessage = vi.fn(async (..._args: any[]) => ({}) as any);
 const getKnowledgeBaseVideo = vi.fn(async () => ({ buffer: Buffer.from('fake-video-bytes'), contentType: 'video/mp4' }));
 const getKnowledgeBaseDocument = vi.fn(async () => ({ buffer: Buffer.from('fake-pdf-bytes'), contentType: 'application/pdf' }));
 const saveMediaImage = vi.fn(async (..._args: any[]) => undefined);
@@ -22,7 +22,7 @@ const resolveKnowledgeBaseImageBinary = vi.fn(async (_url?: string, _key?: strin
 
 vi.mock('../metaSend', () => ({ sendWhatsAppTextMessage, uploadWhatsAppMedia, sendWhatsAppMediaMessage }));
 vi.mock('../evolutionSend', () => ({ sendEvolutionTextMessage, sendEvolutionMediaMessage }));
-vi.mock('../conversationStore', () => ({ recordOutgoingMessage }));
+vi.mock('../conversationStore', () => ({ persistOutgoingMessage }));
 vi.mock('../knowledgeBaseVideoStore', () => ({ getKnowledgeBaseVideo }));
 vi.mock('../knowledgeBaseImageStore', () => ({ resolveKnowledgeBaseImageBinary }));
 vi.mock('../knowledgeBaseDocumentStore', () => ({ getKnowledgeBaseDocument }));
@@ -85,7 +85,7 @@ describe('sendFirstContactMessage', () => {
 
     expect(sendWhatsAppTextMessage).toHaveBeenCalledTimes(2);
     expect(uploadWhatsAppMedia).toHaveBeenCalledTimes(1); // 1 vídeo
-    expect(recordOutgoingMessage).toHaveBeenCalledTimes(3);
+    expect(persistOutgoingMessage).toHaveBeenCalledTimes(3);
 
     const order = [
       sendWhatsAppTextMessage.mock.invocationCallOrder[0], // bloco 1 (texto)
@@ -101,7 +101,7 @@ describe('sendFirstContactMessage', () => {
     const kbMeta: AgentKnowledgeBase = { firstContactBlocks: [{ ...videoBlock(), videoCaption: 'Así entregamos nuestras piscinas' }] };
     await sendFirstContactMessage(TENANT_ID, PHONE, kbMeta, META_CONFIG);
     expect(sendWhatsAppMediaMessage).toHaveBeenCalledWith('pnid-1', 'token-1', PHONE, 'media-id-123', 'video/mp4', 'Así entregamos nuestras piscinas');
-    expect(recordOutgoingMessage.mock.calls[0][2]).toMatchObject({ text: '🎥 Así entregamos nuestras piscinas' });
+    expect(persistOutgoingMessage.mock.calls[0][2]).toMatchObject({ text: '🎥 Así entregamos nuestras piscinas' });
 
     vi.clearAllMocks();
     getKnowledgeBaseVideo.mockResolvedValue({ buffer: Buffer.from('fake-video-bytes'), contentType: 'video/mp4' });
@@ -114,7 +114,7 @@ describe('sendFirstContactMessage', () => {
     const kb: AgentKnowledgeBase = { firstContactBlocks: [videoBlock()] };
     await sendFirstContactMessage(TENANT_ID, PHONE, kb, META_CONFIG);
     expect(sendWhatsAppMediaMessage).toHaveBeenCalledWith('pnid-1', 'token-1', PHONE, 'media-id-123', 'video/mp4', undefined);
-    expect(recordOutgoingMessage.mock.calls[0][2]).toMatchObject({ text: '🎥 Vídeo de primeiro contato' });
+    expect(persistOutgoingMessage.mock.calls[0][2]).toMatchObject({ text: '🎥 Vídeo de primeiro contato' });
   });
 
   it('manda um bloco de arquivo (ex: catálogo em PDF) via Meta', async () => {
@@ -125,8 +125,8 @@ describe('sendFirstContactMessage', () => {
     expect(getKnowledgeBaseDocument).toHaveBeenCalledWith('https://fake.supabase.co', 'fake-key', TENANT_ID, 'file-1');
     expect(uploadWhatsAppMedia).toHaveBeenCalledWith('pnid-1', 'token-1', Buffer.from('fake-pdf-bytes'), 'application/pdf', 'catalogo.pdf');
     expect(sendWhatsAppMediaMessage).toHaveBeenCalledTimes(1);
-    expect(recordOutgoingMessage).toHaveBeenCalledTimes(1);
-    expect(recordOutgoingMessage.mock.calls[0][2]).toMatchObject({ type: 'file' });
+    expect(persistOutgoingMessage).toHaveBeenCalledTimes(1);
+    expect(persistOutgoingMessage.mock.calls[0][2]).toMatchObject({ type: 'file' });
   });
 
   it('pula blocos sem conteúdo, mas manda os demais', async () => {
@@ -138,7 +138,7 @@ describe('sendFirstContactMessage', () => {
 
     expect(sendWhatsAppTextMessage).not.toHaveBeenCalled();
     expect(uploadWhatsAppMedia).toHaveBeenCalledTimes(1);
-    expect(recordOutgoingMessage).toHaveBeenCalledTimes(1);
+    expect(persistOutgoingMessage).toHaveBeenCalledTimes(1);
   });
 
   it('usa as funções de envio da Evolution quando o provider é evolution', async () => {
@@ -169,7 +169,7 @@ describe('sendFirstContactMessage', () => {
     expect(uploadWhatsAppMedia).toHaveBeenCalledTimes(3); // esgotou as 3 tentativas de retry
     expect(sendWhatsAppTextMessage).toHaveBeenCalledTimes(2); // blocos 1 e 3, mesmo com o 2 falhando
     expect(sendWhatsAppTextMessage).toHaveBeenNthCalledWith(2, 'pnid-1', 'token-1', PHONE, 'Lo que queda a cargo del cliente sería...');
-    expect(recordOutgoingMessage).toHaveBeenCalledTimes(2); // só os 2 que realmente enviaram, nunca o vídeo que falhou
+    expect(persistOutgoingMessage).toHaveBeenCalledTimes(2); // só os 2 que realmente enviaram, nunca o vídeo que falhou
     expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('tentativa 3/3'));
     expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('desistindo'));
     consoleErrorSpy.mockRestore();
@@ -183,7 +183,7 @@ describe('sendFirstContactMessage', () => {
     await sendFirstContactMessage(TENANT_ID, PHONE, kb, META_CONFIG);
 
     expect(sendWhatsAppTextMessage).toHaveBeenCalledTimes(2); // 1ª tentativa falhou, 2ª foi
-    expect(recordOutgoingMessage).toHaveBeenCalledTimes(1); // só grava depois do envio ter sucesso de verdade
+    expect(persistOutgoingMessage).toHaveBeenCalledTimes(1); // só grava depois do envio ter sucesso de verdade
     expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('tentativa 1/3'));
     consoleErrorSpy.mockRestore();
   });
@@ -199,9 +199,9 @@ describe('sendFirstContactMessage', () => {
     expect(savedBase64).toBe(Buffer.from('fake-video-bytes').toString('base64'));
     expect(savedMimeType).toBe('video/mp4');
 
-    expect(recordOutgoingMessage).toHaveBeenCalledTimes(1);
-    // customId é o 7º argumento de recordOutgoingMessage (tenantId, phone, message, sentBy, replyTo, forwardedFrom, customId).
-    expect(recordOutgoingMessage.mock.calls[0][6]).toBe(savedMessageId);
+    expect(persistOutgoingMessage).toHaveBeenCalledTimes(1);
+    // customId é o 7º argumento de persistOutgoingMessage (tenantId, phone, message, sentBy, replyTo, forwardedFrom, customId).
+    expect(persistOutgoingMessage.mock.calls[0][6]).toBe(savedMessageId);
   });
 
   it('não quebra e não grava nada quando o vídeo configurado não é encontrado no Storage — mas continua pros próximos blocos', async () => {
@@ -212,7 +212,7 @@ describe('sendFirstContactMessage', () => {
 
     expect(uploadWhatsAppMedia).not.toHaveBeenCalled();
     expect(sendWhatsAppTextMessage).toHaveBeenCalledTimes(1);
-    expect(recordOutgoingMessage).toHaveBeenCalledTimes(1);
+    expect(persistOutgoingMessage).toHaveBeenCalledTimes(1);
   });
 
   // TASK-0218: bloco de imagem migrado pro Storage (imageId em vez de
@@ -229,7 +229,7 @@ describe('sendFirstContactMessage', () => {
     expect(saveMediaImage).toHaveBeenCalledTimes(1);
     const [, , savedMessageId, , savedMimeType] = saveMediaImage.mock.calls[0];
     expect(savedMimeType).toBe('image/png');
-    expect(recordOutgoingMessage.mock.calls[0][6]).toBe(savedMessageId);
+    expect(persistOutgoingMessage.mock.calls[0][6]).toBe(savedMessageId);
   });
 
   it('não quebra e não grava nada quando a imagem configurada (imageId) não é encontrada no Storage — mas continua pros próximos blocos', async () => {
@@ -241,7 +241,7 @@ describe('sendFirstContactMessage', () => {
     expect(uploadWhatsAppMedia).not.toHaveBeenCalled();
     expect(saveMediaImage).not.toHaveBeenCalled();
     expect(sendWhatsAppTextMessage).toHaveBeenCalledTimes(1);
-    expect(recordOutgoingMessage).toHaveBeenCalledTimes(1);
+    expect(persistOutgoingMessage).toHaveBeenCalledTimes(1);
   });
 
   it('não quebra e não grava nada quando o arquivo configurado não é encontrado no Storage', async () => {
@@ -251,7 +251,7 @@ describe('sendFirstContactMessage', () => {
     await sendFirstContactMessage(TENANT_ID, PHONE, kb, META_CONFIG);
 
     expect(uploadWhatsAppMedia).not.toHaveBeenCalled();
-    expect(recordOutgoingMessage).not.toHaveBeenCalled();
+    expect(persistOutgoingMessage).not.toHaveBeenCalled();
   });
 
   it('não faz nada quando firstContactBlocks está ausente/vazio', async () => {
@@ -260,7 +260,7 @@ describe('sendFirstContactMessage', () => {
 
     expect(sendWhatsAppTextMessage).not.toHaveBeenCalled();
     expect(uploadWhatsAppMedia).not.toHaveBeenCalled();
-    expect(recordOutgoingMessage).not.toHaveBeenCalled();
+    expect(persistOutgoingMessage).not.toHaveBeenCalled();
   });
 });
 

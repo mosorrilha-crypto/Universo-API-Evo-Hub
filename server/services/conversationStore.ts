@@ -603,7 +603,11 @@ export async function updateMessageMediaStatus(
   }
 }
 
-export async function recordOutgoingMessage(
+/**
+ * Persiste o envio e emite suas notificações sem reler a conversa inteira.
+ * Use no webhook e nas rotinas que não precisam devolver o snapshot ao painel.
+ */
+export async function persistOutgoingMessage(
   tenantId: string,
   phone: string,
   message: Omit<StoredMessage, 'id' | 'sender'>,
@@ -616,7 +620,7 @@ export async function recordOutgoingMessage(
   /** TASK-0370 (pedido direto — identificar qual operador específico escreveu) — só faz sentido quando `sentBy === 'operator'`; nome já resolvido pelo chamador (ver /send em conversations.ts), gravado como snapshot (não muda se o operador for renomeado depois). */
   operatorName?: string,
   mediaStatus?: 'pending' | 'stored' | 'failed'
-): Promise<StoredConversation> {
+): Promise<void> {
   const db = getDb();
   const conv = await getOrCreateConversationRow(tenantId, phone);
   const id = customId || `wa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -651,7 +655,7 @@ export async function recordOutgoingMessage(
         emitConversationUpdated(tenantId, phone);
       }
       if (sentBy === 'operator' && operatorName) clearPendingFollowUp(tenantId, phone, 'customer_reply').catch(() => {});
-      return (await getConversation(tenantId, phone))!;
+      return;
     }
   }
   if (error) {
@@ -687,7 +691,12 @@ export async function recordOutgoingMessage(
   if (sentBy === 'operator') {
     clearPendingFollowUp(tenantId, phone, 'customer_reply').catch(() => {});
   }
-  return (await getConversation(tenantId, phone))!;
+}
+
+/** Mantém o retorno completo usado pelas ações do painel que pedem o snapshot. */
+export async function recordOutgoingMessage(...args: Parameters<typeof persistOutgoingMessage>): Promise<StoredConversation> {
+  await persistOutgoingMessage(...args);
+  return (await getConversation(args[0], args[1]))!;
 }
 
 /**

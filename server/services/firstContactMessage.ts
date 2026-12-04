@@ -18,7 +18,7 @@ import { resolveKnowledgeBaseImageBinary } from './knowledgeBaseImageStore';
 import { getKnowledgeBaseDocument } from './knowledgeBaseDocumentStore';
 import { sendWhatsAppTextMessage, sendWhatsAppMediaMessage, uploadWhatsAppMedia } from './metaSend';
 import { sendEvolutionTextMessage, sendEvolutionMediaMessage } from './evolutionSend';
-import { recordOutgoingMessage } from './conversationStore';
+import { persistOutgoingMessage } from './conversationStore';
 import { saveMediaImage } from './mediaImageStore';
 
 /** Mesmo esquema de id usado em conversationStore.ts — gerado aqui ANTES do envio pra poder salvar o binário sob o mesmo id (ver saveMediaImage abaixo). */
@@ -63,7 +63,7 @@ async function sendBlock(tenantId: string, phone: string, block: FirstContactBlo
       await beforeSend?.();
       await sendWhatsAppTextMessage(mediaConfig.phoneNumberId, mediaConfig.accessToken, phone, text);
     }
-    await recordOutgoingMessage(tenantId, phone, { type: 'text', text, timestamp: nowTimestamp() }, 'ai');
+    await persistOutgoingMessage(tenantId, phone, { type: 'text', text, timestamp: nowTimestamp() }, 'ai');
     console.log(`🤖 [Primeiro Contato] tenant=${tenantId} bloco texto enviado pra ${phone}: "${text.slice(0, 60)}"`);
     return;
   }
@@ -97,7 +97,7 @@ async function sendBlock(tenantId: string, phone: string, block: FirstContactBlo
     }
     const messageId = newMessageId();
     await saveMediaImage(mediaConfig.supabaseUrl, mediaConfig.supabaseKey, messageId, imageBase64, mimeType);
-    await recordOutgoingMessage(tenantId, phone, { type: 'image', text: '📷 Mensagem de primeiro contato', timestamp: nowTimestamp() }, 'ai', undefined, undefined, messageId);
+    await persistOutgoingMessage(tenantId, phone, { type: 'image', text: '📷 Mensagem de primeiro contato', timestamp: nowTimestamp() }, 'ai', undefined, undefined, messageId);
     console.log(`🤖 [Primeiro Contato] tenant=${tenantId} bloco imagem enviado pra ${phone}.`);
     return;
   }
@@ -129,7 +129,7 @@ async function sendBlock(tenantId: string, phone: string, block: FirstContactBlo
     // o vídeo de verdade.
     const messageId = newMessageId();
     await saveMediaImage(mediaConfig.supabaseUrl, mediaConfig.supabaseKey, messageId, video.buffer.toString('base64'), mimeType);
-    await recordOutgoingMessage(tenantId, phone, { type: 'file', text: caption ? `🎥 ${caption}` : '🎥 Vídeo de primeiro contato', timestamp: nowTimestamp() }, 'ai', undefined, undefined, messageId);
+    await persistOutgoingMessage(tenantId, phone, { type: 'file', text: caption ? `🎥 ${caption}` : '🎥 Vídeo de primeiro contato', timestamp: nowTimestamp() }, 'ai', undefined, undefined, messageId);
     console.log(`🤖 [Primeiro Contato] tenant=${tenantId} bloco vídeo (${filename}, ${(video.buffer.length / (1024 * 1024)).toFixed(1)}MB) enviado pra ${phone} via ${isEvolution ? 'Evolution' : 'Meta'}.`);
     return;
   }
@@ -151,7 +151,7 @@ async function sendBlock(tenantId: string, phone: string, block: FirstContactBlo
       await beforeSend?.();
       await sendWhatsAppMediaMessage(mediaConfig.phoneNumberId, mediaConfig.accessToken, phone, mediaId, mimeType);
     }
-    await recordOutgoingMessage(tenantId, phone, { type: 'file', text: `📎 Arquivo de primeiro contato: ${filename}`, timestamp: nowTimestamp() }, 'ai');
+    await persistOutgoingMessage(tenantId, phone, { type: 'file', text: `📎 Arquivo de primeiro contato: ${filename}`, timestamp: nowTimestamp() }, 'ai');
     console.log(`🤖 [Primeiro Contato] tenant=${tenantId} bloco arquivo (${filename}) enviado pra ${phone} via ${isEvolution ? 'Evolution' : 'Meta'}.`);
   }
 }

@@ -8,7 +8,7 @@ import { markProcessedIfNew, unmarkProcessed, dedupeKeyFor } from '../services/i
 import { getDb } from '../services/db';
 import { evolutionMessageId } from '../services/evolutionMessageId';
 import { enqueueTranscriptionJob } from '../services/transcriptionQueue';
-import { recordIncomingMessage, recordOutgoingMessage, getConversation, markGeoRestricted, attachAdReferralIfMissing, updateConversationState, setConversationNameIfMissing, updateConversationInterest, shouldBlockForAdsOnlyMode, attachCatalogClickIfMatched, updateMessageText, markSpecialistInvoked, updateMessageMediaStatus, type StoredConversation } from '../services/conversationStore';
+import { recordIncomingMessage, persistOutgoingMessage, getConversation, markGeoRestricted, attachAdReferralIfMissing, updateConversationState, setConversationNameIfMissing, updateConversationInterest, shouldBlockForAdsOnlyMode, attachCatalogClickIfMatched, updateMessageText, markSpecialistInvoked, updateMessageMediaStatus, type StoredConversation } from '../services/conversationStore';
 import { emitAiReplyStatus, emitMessageDelivery } from '../services/conversationEvents';
 import { evolutionDeliveryReceipt, metaDeliveryReceipt, persistDeliveryReceipt } from '../services/messageDeliveryStore';
 import { compensateApprovedCalendarExecution, executeApprovedCalendarActions, executeApprovedMediaAction, generateAutoReplyForText, getNowLocalNaive } from '../services/autoReply';
@@ -480,13 +480,13 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
               throw new Error(mediaExecution.error || 'Falha ao enviar mídia aprovada');
             }
           }
-          // TASK-0444: ids gerados aqui (em vez de deixar recordOutgoingMessage
+          // TASK-0444: ids gerados aqui (em vez de deixar persistOutgoingMessage
           // gerar o dela mesma) só pra poder correlacionar, no trace do agente,
           // quais mensagens de saída de verdade vieram desta decisão — nunca
           // usados pra nenhuma outra lógica de envio.
           await sendBubbles(channel, phone, bubblesToSend, async (bubbleText, providerId) => {
             const outgoingId = providerId || `wa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-            await recordOutgoingMessage(tenantId, phone, { type: 'text', text: bubbleText, timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }, 'ai', undefined, undefined, outgoingId);
+            await persistOutgoingMessage(tenantId, phone, { type: 'text', text: bubbleText, timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }, 'ai', undefined, undefined, outgoingId);
             sentMessageIds.push(outgoingId);
             console.log(`🤖 [Resposta Automática] tenant=${tenantId} Enviado pra ${phone}: ${redactMessageForLog(bubbleText)} (agente: ${result.agent})`);
           }, messageId, result.phase, result.routerElapsedMs, result.quickReplyOptions, beforeAutomaticSend);
@@ -723,10 +723,10 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
             const alreadyOurs = await consumePendingEcho(tenantId, msg.from, msg.type, msg.type === 'text' ? msg.text : undefined);
             if (!alreadyOurs) {
               if (msg.type === 'text' && msg.text) {
-                await recordOutgoingMessage(tenantId, msg.from, { type: 'text', text: msg.text, timestamp: messageTimestamp }, 'operator', undefined, undefined, msg.messageId);
+                await persistOutgoingMessage(tenantId, msg.from, { type: 'text', text: msg.text, timestamp: messageTimestamp }, 'operator', undefined, undefined, msg.messageId);
               } else if (msg.type === 'audio' || msg.type === 'image') {
                 const placeholderText = msg.type === 'audio' ? '🎤 Áudio enviado' : '📷 Imagem enviada';
-                await recordOutgoingMessage(tenantId, msg.from, { type: msg.type, text: placeholderText, timestamp: messageTimestamp }, 'operator', undefined, undefined, msg.messageId);
+                await persistOutgoingMessage(tenantId, msg.from, { type: msg.type, text: placeholderText, timestamp: messageTimestamp }, 'operator', undefined, undefined, msg.messageId);
                 const isAudio = msg.type === 'audio';
                 withMediaDownloadRetry(() =>
                   downloadEvolutionMedia(
