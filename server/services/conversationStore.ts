@@ -831,6 +831,51 @@ export async function listConversations(tenantId: string, opts: { includeArchive
   return visible.sort(sortConversations);
 }
 
+export interface ConversationListPageOptions {
+  limit: number;
+  offset: number;
+  scope: 'active' | 'archived' | 'all';
+  filter?: 'unread' | 'window_open' | 'window_closed';
+  search?: string;
+  phone?: string;
+}
+
+export async function listConversationPage(tenantId: string, options: ConversationListPageOptions): Promise<{
+  conversations: StoredConversation[];
+  nextOffset: number | null;
+}> {
+  const limit = Math.max(1, Math.min(100, options.limit));
+  const offset = Math.max(0, options.offset);
+  let query = getDb().from('conversation_list_summaries').select(CONVERSATION_LIST_SUMMARY).eq('tenant_id', tenantId);
+  if (options.scope === 'active') query = query.is('archived_at', null);
+  if (options.scope === 'archived') query = query.not('archived_at', 'is', null);
+  if (options.phone) query = query.eq('phone', options.phone);
+  if (options.search) {
+    // Quote the literal at the PostgREST grammar boundary, including LIKE metacharacters.
+    const literal = options.search.replace(/[\\%_*]/g, (value) => '\\' + (value === '*' ? '%' : value));
+    const pattern = '"%' + literal.replace(/[\\"]/g, (value) => '\\' + value) + '%"';
+    query = query.or('name.ilike.' + pattern + ',phone.ilike.' + pattern + ',last_message_text.ilike.' + pattern);
+  }
+  if (options.filter === 'unread') query = query.or('unread_count.gt.0,manually_unread.eq.true');
+  const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  if (options.filter === 'window_open') query = query.gt('last_lead_message_at', cutoff);
+  if (options.filter === 'window_closed') query = query.or('last_lead_message_at.lte.' + cutoff + ',last_lead_message_at.is.null');
+
+  const { data, error } = await query
+    .order('pinned_at', { ascending: false, nullsFirst: false })
+    .order('updated_at', { ascending: false })
+    .order('id', { ascending: false })
+    .range(offset, offset + limit);
+  if (error) throw error;
+  const rows = (data || []) as unknown as ConversationSummaryRow[];
+  const page = rows.slice(0, limit);
+  const labels = await listLabelsByConversationId(tenantId, page.map((row) => row.id));
+  return {
+    conversations: page.map((row) => ({ ...toStoredConversationSummary(row), labels: labels.get(row.id) || [] })),
+    nextOffset: rows.length > limit ? offset + limit : null,
+  };
+}
+
 /**
  * Leitura enxuta para o CRM. O CRM precisa apenas dos dados de identificação
  * e da última mensagem; carregar etiquetas, contadores de não lidas e o

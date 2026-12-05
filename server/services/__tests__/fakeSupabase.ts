@@ -23,8 +23,8 @@ function matchesIlikePattern(value: string, pattern: string): boolean {
 }
 
 class FakeQueryBuilder {
-  private filters: Array<['eq' | 'is' | 'ilike' | 'gte' | 'gt' | 'lt' | 'lte' | 'in', string, any]> = [];
-  private ordering: Array<{ column: string; ascending: boolean }> = [];
+  private filters: Array<['eq' | 'is' | 'notIs' | 'ilike' | 'gte' | 'gt' | 'lt' | 'lte' | 'in', string, any]> = [];
+  private ordering: Array<{ column: string; ascending: boolean; nullsFirst?: boolean }> = [];
   private wantSelect = false;
   private maximumRows: number | null = null;
   private rowOffset = 0;
@@ -43,6 +43,12 @@ class FakeQueryBuilder {
 
   is(column: string, value: null | boolean) {
     this.filters.push(['is', column, value]);
+    return this;
+  }
+
+  not(column: string, operator: 'is', value: null) {
+    if (operator !== 'is') throw new Error('not supports only is in this fake');
+    this.filters.push(['notIs', column, value]);
     return this;
   }
 
@@ -80,9 +86,9 @@ class FakeQueryBuilder {
     return this;
   }
 
-  order(column: string, options: { ascending?: boolean; referencedTable?: string; foreignTable?: string } = {}) {
+  order(column: string, options: { ascending?: boolean; nullsFirst?: boolean; referencedTable?: string; foreignTable?: string } = {}) {
     if (!options.referencedTable && !options.foreignTable) {
-      this.ordering.push({ column, ascending: options.ascending ?? true });
+      this.ordering.push({ column, ascending: options.ascending ?? true, nullsFirst: options.nullsFirst });
     }
     return this;
   }
@@ -105,6 +111,7 @@ class FakeQueryBuilder {
 
   private matches(row: Row): boolean {
     return this.filters.every(([kind, column, value]) => {
+      if (kind === 'notIs') return (row[column] ?? null) !== value;
       if (kind === 'is') return (row[column] ?? null) === value;
       if (kind === 'ilike') return matchesIlikePattern(String(row[column] ?? ''), String(value ?? ''));
       if (kind === 'gte') return row[column] >= value;
@@ -120,12 +127,12 @@ class FakeQueryBuilder {
     if (this.op === 'select') {
       const matching = this.rows.filter((row) => this.matches(row));
       matching.sort((a, b) => {
-        for (const { column, ascending } of this.ordering) {
+        for (const { column, ascending, nullsFirst = !ascending } of this.ordering) {
           const left = a[column];
           const right = b[column];
           if (left == null && right == null) continue;
-          if (left == null) return ascending ? 1 : -1;
-          if (right == null) return ascending ? -1 : 1;
+          if (left == null) return nullsFirst ? -1 : 1;
+          if (right == null) return nullsFirst ? 1 : -1;
           if (left < right) return ascending ? -1 : 1;
           if (left > right) return ascending ? 1 : -1;
         }

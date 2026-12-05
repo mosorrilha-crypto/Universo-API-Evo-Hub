@@ -711,17 +711,35 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   // usado no histórico de mensagens — handleMessagesScroll). Zero mudança
   // de estrutura DOM/CSS das linhas existentes, risco bem menor.
   const CONVERSATION_LIST_BATCH_SIZE = 60;
-  const [visibleConversationCount, setVisibleConversationCount] = useState(CONVERSATION_LIST_BATCH_SIZE);
-  // Volta ao lote inicial quando o CONJUNTO filtrado muda de verdade (busca/
-  // etiqueta/aba) — não quando `leads` muda (polling/SSE a cada poucos
-  // segundos), senão a lista "encolheria" sozinha enquanto o operador rola.
+  type ListScope = 'active' | 'archived' | 'phone' | 'catalog';
+  type ListPage = { ids: string[]; nextOffset: number | null; loaded: boolean };
+  const emptyListPage = (): ListPage => ({ ids: [], nextOffset: null, loaded: false });
+  const [activeListPage, setActiveListPage] = useState<ListPage>(emptyListPage);
+  const [archivedListPage, setArchivedListPage] = useState<ListPage>(emptyListPage);
+  const [listLoading, setListLoading] = useState(false);
+  const [archivedListLoading, setArchivedListLoading] = useState(false);
+  const [listSearch, setListSearch] = useState('');
+  const listViewRef = useRef({ search: '', filter: activeTabFilter, label: labelFilter, showArchived: false });
+  listViewRef.current = { search: listSearch, filter: activeTabFilter, label: labelFilter, showArchived };
+  const fetchListPageRef = useRef<((scope: ListScope, offset?: number, phone?: string, reset?: boolean) => Promise<void>) | null>(null);
+  const activeListPageRef = useRef(activeListPage);
+  activeListPageRef.current = activeListPage;
   useEffect(() => {
-    setVisibleConversationCount(CONVERSATION_LIST_BATCH_SIZE);
-  }, [searchQuery, labelFilter, activeTabFilter]);
+    const timer = setTimeout(() => setListSearch(searchQuery.trim().slice(0, 80)), 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+  useEffect(() => {
+    void fetchListPageRef.current?.('active', 0, undefined, true);
+  }, [listSearch, labelFilter, activeTabFilter]);
+  useEffect(() => {
+    if (showArchived) void fetchListPageRef.current?.('archived', 0, undefined, true);
+  }, [showArchived]);
+
   const handleConversationListScroll = (event: React.UIEvent<HTMLDivElement>) => {
     const el = event.currentTarget;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight > 600) return;
-    setVisibleConversationCount((prev) => (prev >= filteredLeads.length ? prev : prev + CONVERSATION_LIST_BATCH_SIZE));
+    if (el.scrollHeight - el.scrollTop - el.clientHeight > 400) return;
+    const offset = activeListPageRef.current.nextOffset;
+    if (offset !== null) void fetchListPageRef.current?.('active', offset);
   };
   const [openMenuForLeadId, setOpenMenuForLeadId] = useState<string | null>(null);
   // Achado real em produção ("botão de excluir quebrado, conectado com o
@@ -1092,6 +1110,11 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   // constante (é um "olhar por baixo demanda", não um dado que muda a cada
   // segundo).
   const [isUpcomingEventsPanelOpen, setIsUpcomingEventsPanelOpen] = useState(false);
+  // Keep older contacts available to the forwarding and agenda pickers; the
+  // directory is only requested on demand, not during inbox polling.
+  useEffect(() => {
+    if (isUpcomingEventsPanelOpen || forwardingMessage) void fetchListPageRef.current?.('catalog');
+  }, [isUpcomingEventsPanelOpen, Boolean(forwardingMessage), activeTenant.id]);
   const [upcomingEvents, setUpcomingEvents] = useState<UpcomingEvent[]>([]);
   const [isLoadingUpcomingEvents, setIsLoadingUpcomingEvents] = useState(false);
   const [upcomingEventsError, setUpcomingEventsError] = useState<string | null>(null);
@@ -1884,16 +1907,74 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
     // mostrar a lista do tenant anterior.
     setLeads([]);
 
-    const fetchRealConversations = async () => {
+    setActiveListPage(emptyListPage());
+    setArchivedListPage(emptyListPage());
+    setListLoading(false);
+    setArchivedListLoading(false);
+
+    const requests = new Set<string>();
+    const viewKey = () => JSON.stringify([listViewRef.current.search, listViewRef.current.filter, listViewRef.current.label]);
+    let activeRequestVersion = 0;
+    let archivedRequestVersion = 0;
+    const fetchListPage = async (scope: ListScope, offset = 0, phone?: string, reset = false) => {
+      const view = listViewRef.current;
+      const key = scope === 'active' ? viewKey() : '';
+      const legacyLabel = scope === 'active' && Boolean(view.label);
+      if (reset && scope === 'active') activeRequestVersion++;
+      if (reset && scope === 'archived') archivedRequestVersion++;
+      const version = scope === 'active' ? activeRequestVersion : archivedRequestVersion;
+      const tag = JSON.stringify([scope, offset, key, version, phone]);
+      if (requests.has(tag)) return;
+      requests.add(tag);
+      const valid = () => !cancelled && activeTenantIdRef.current === requestTenantId &&
+        (scope !== 'active' || (viewKey() === key && version === activeRequestVersion)) &&
+        (scope !== 'archived' || version === archivedRequestVersion);
+      const loading = scope === 'active' ? setListLoading : scope === 'archived' ? setArchivedListLoading : undefined;
+      if (reset) {
+        if (scope === 'active') setActiveListPage(emptyListPage());
+        if (scope === 'archived') setArchivedListPage(emptyListPage());
+      }
+      loading?.(true);
       try {
-        // ?archived=true traz também as conversas arquivadas — a seção
-        // "Arquivadas" do painel precisa delas, e não vale a pena um segundo
-        // request/polling só pra isso (poucas conversas no volume atual).
-        const response = await apiFetch('/api/conversations?archived=true');
-        if (!response.ok || cancelled) return;
+        const params = new URLSearchParams({
+          archived: 'true',
+          pageSize: scope === 'phone' ? '1' : String(CONVERSATION_LIST_BATCH_SIZE),
+          offset: String(offset),
+          scope: scope === 'phone' || scope === 'catalog' ? 'all' : scope,
+        });
+        if (scope === 'active') {
+          if (view.search) params.set('q', view.search);
+          if (view.filter !== 'all') params.set('filter', view.filter);
+        }
+        if (scope === 'phone' && phone) params.set('phone', phone);
+        // Label normalization still uses the legacy path until a paginated
+        // directory supports it; ordinary inbox polling stays bounded.
+        const response = await apiFetch(scope === 'catalog' ? '/api/conversations?archived=true' : legacyLabel ? '/api/conversations' : '/api/conversations?' + params.toString());
+        if (!response.ok || !valid()) return;
         const data = await response.json();
-        if (cancelled || activeTenantIdRef.current !== requestTenantId) return;
+        if (!valid()) return;
         const realConversations: { phone: string; name?: string; messages?: ChatMessage[]; lastMessageId?: string; lastMessageSender?: ChatMessage['sender']; updatedAt: string; geoRestriction?: { detectedAt: string; country: string; reason: string }; labels?: string[]; archivedAt?: string; pinnedAt?: string; muted?: boolean; manuallyUnread?: boolean; aiBlockedAt?: string; adHeadline?: string; adGreetingMatchedAt?: string; unreadCount: number; lastLeadMessageAt?: string; phoneNumberId?: string | null }[] = data.conversations || [];
+        const ids = realConversations.map((conv) => 'real-' + conv.phone);
+        const nextOffset: number | null = typeof data.nextOffset === 'number' ? data.nextOffset : null;
+        if (scope === 'active' || scope === 'archived') {
+          const updatePage = scope === 'active' ? setActiveListPage : setArchivedListPage;
+          updatePage((previous) => {
+            if (offset === 0 && (reset || !previous.loaded || previous.ids.length <= CONVERSATION_LIST_BATCH_SIZE || legacyLabel)) {
+              return { ids, nextOffset, loaded: true };
+            }
+            return {
+              ids: Array.from(new Set(offset === 0 ? [...ids, ...previous.ids] : [...previous.ids, ...ids])),
+              nextOffset: offset === 0 ? previous.nextOffset : nextOffset,
+              loaded: true,
+            };
+          });
+        } else if (scope === 'phone' && phone && ids.length === 0) {
+          // Only a scoped lookup can distinguish deletion from movement to another page.
+          const removed = 'real-' + phone;
+          setActiveListPage((prev) => ({ ...prev, ids: prev.ids.filter((id) => id !== removed) }));
+          setArchivedListPage((prev) => ({ ...prev, ids: prev.ids.filter((id) => id !== removed) }));
+          setLeads((prev) => prev.filter((lead) => lead.id !== removed));
+        }
 
         // Ids que ganharam mensagem nova de CLIENTE nesta rodada (não conta
         // mensagem enviada pelo próprio operador/IA, nem a primeira carga —
@@ -1911,19 +1992,9 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
           lastMessageIdRef.current.set(id, currentLastMessageId);
         }
 
-        // Ids de conversa real que o servidor confirmou existir AGORA, pro
-        // tenant do usuário logado — usado logo abaixo pra descartar
-        // qualquer lead "isReal" que sobrou de um tenant anterior (achado
-        // real em produção: trocar de conta no mesmo aparelho sem dar reload
-        // deixava os contatos do tenant anterior presos na lista pra sempre,
-        // porque esse merge só ADICIONAVA/ATUALIZAVA por id, nunca removia
-        // quem não vinha mais na resposta).
-        const currentRealIds = new Set(realConversations.map((conv) => `real-${conv.phone}`));
-
         setLeads((prev) => {
-          const byId = new Map(
-            prev.filter((l) => !(l as any).isReal || currentRealIds.has(l.id)).map((l) => [l.id, l])
-          );
+          // Preserve loaded chat history while scoping the visible rows to the current page set.
+          const byId = new Map(prev.map((lead) => [lead.id, lead]));
           for (const conv of realConversations) {
             const id = `real-${conv.phone}`;
             const existing = byId.get(id);
@@ -2003,11 +2074,19 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
           });
         }
       } catch {
-        // silencioso: painel continua funcionando com o que já tiver em memória/localStorage
+        // A later refresh can recover without closing the chat.
+      } finally {
+        requests.delete(tag);
+        if (valid()) loading?.(false);
       }
     };
 
-    fetchRealConversations();
+    fetchListPageRef.current = fetchListPage;
+    const refreshFirstPages = () => {
+      void fetchListPage('active');
+      if (listViewRef.current.showArchived) void fetchListPage('archived');
+    };
+    refreshFirstPages();
 
     // Aviso em tempo real (SSE) no lugar do polling de 8s — ver
     // server/services/conversationEvents.ts e a rota /api/conversations/stream.
@@ -2060,10 +2139,18 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
         // o comportamento percebido — a lista já atualiza via
         // loadRealConversationHistory pra conversa aberta, então 400ms de
         // atraso na lista de fora não é perceptível.
-        if (fetchConversationsDebounceRef.current) clearTimeout(fetchConversationsDebounceRef.current);
-        fetchConversationsDebounceRef.current = setTimeout(fetchRealConversations, 400);
+        if (!payload?.aiReplyStatus) {
+          if (fetchConversationsDebounceRef.current) clearTimeout(fetchConversationsDebounceRef.current);
+          fetchConversationsDebounceRef.current = setTimeout(refreshFirstPages, 400);
+        }
         try {
           const phone: string | undefined = payload?.phone;
+          if (phone && !payload?.aiReplyStatus) {
+            const id = 'real-' + phone;
+            if (activeListPageRef.current.ids.indexOf(id) >= CONVERSATION_LIST_BATCH_SIZE || phone === activeLeadPhoneRef.current) {
+              void fetchListPage('phone', 0, phone);
+            }
+          }
           if (phone && phone === activeLeadPhoneRef.current) {
             void loadNewerMessages(phone, `real-${phone}`);
           }
@@ -2108,10 +2195,11 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
     // Rede de segurança: cobre o intervalo entre uma queda do processo (o
     // pub/sub do SSE é em memória, ver conversationEvents.ts) e a
     // reconexão real do EventSource, sem voltar a bater a cada 8s.
-    const safetyPoll = setInterval(fetchRealConversations, 90000);
+    const safetyPoll = setInterval(refreshFirstPages, 90000);
 
     return () => {
       cancelled = true;
+      fetchListPageRef.current = null;
       source?.close();
       clearInterval(safetyPoll);
       if (fetchConversationsDebounceRef.current) clearTimeout(fetchConversationsDebounceRef.current);
@@ -3056,7 +3144,13 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   // mesmo escopo deste componente) recalculava a lista de até ~560
   // conversas inteira, à toa. Memoizado por `leads` (só recalcula quando a
   // lista de conversas de fato muda — nova mensagem, SSE, poll de 8s).
-  const archivedLeads = useMemo(() => leads.filter((lead) => !!lead.archivedAt), [leads]);
+  const activeListIds = useMemo(() => new Set(activeListPage.ids), [activeListPage.ids]);
+  const archivedListIds = useMemo(() => new Set(archivedListPage.ids), [archivedListPage.ids]);
+  const listLeads = useMemo(() => leads.filter((lead) => !lead.isReal || activeListIds.has(lead.id)), [leads, activeListIds]);
+  const archivedLeads = useMemo(
+    () => leads.filter((lead) => !!lead.archivedAt && (!lead.isReal || archivedListIds.has(lead.id))),
+    [leads, archivedListIds],
+  );
 
   // Contagem real de não lidas: pra conversa real, vem de unreadCount
   // (calculado no backend a partir de last_read_at — ver
@@ -3075,7 +3169,6 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
     }
     return lead.status === 'pending' ? 1 : 0;
   };
-  const unreadLeadsCount = leads.filter((lead) => getUnreadCount(lead) > 0).length;
 
   // TASK-0243 — janela de 24h desde a última mensagem do LEAD (não da
   // conversa em geral). `undefined` quando o lead nunca escreveu (conversa
@@ -3090,13 +3183,20 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
     if (!lastLeadMessageAt) return false;
     return Date.now() - new Date(lastLeadMessageAt).getTime() < CUSTOMER_SERVICE_WINDOW_MS;
   };
-  const windowClosedLeadsCount = leads.filter((lead) => (lead as any).isReal && !isWithin24hWindow(lead)).length;
-  const windowOpenLeadsCount = leads.filter((lead) => (lead as any).isReal && isWithin24hWindow(lead)).length;
+
+  // Never report a partial count as the tenant total.
+  const fullActiveListLoaded = activeListPage.loaded && activeListPage.nextOffset === null &&
+    !listSearch && !labelFilter && activeTabFilter === 'all';
+  const unreadLeadsCount = fullActiveListLoaded ? listLeads.filter((lead) => getUnreadCount(lead) > 0).length : null;
+  const windowOpenLeadsCount = fullActiveListLoaded
+    ? listLeads.filter((lead) => lead.isReal && isWithin24hWindow(lead)).length : null;
+  const windowClosedLeadsCount = fullActiveListLoaded
+    ? listLeads.filter((lead) => lead.isReal && !isWithin24hWindow(lead)).length : null;
 
   // Filtered Leads according to search and WhatsApp filter tabs — memoizado
   // pelo mesmo motivo de archivedLeads acima (este é o cálculo caro de
   // verdade: busca por texto percorre TODAS as mensagens de TODOS os leads).
-  const filteredLeads = useMemo(() => leads
+  const filteredLeads = useMemo(() => listLeads
     .filter((lead) => {
       if (lead.archivedAt) return false;
 
@@ -3146,7 +3246,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
       const dateB = new Date((b as any).updatedAtIso || b.timestamp).getTime();
       if (Number.isNaN(dateA) || Number.isNaN(dateB)) return 0;
       return dateB - dateA;
-    }), [leads, searchQuery, labelFilter, activeTabFilter]);
+    }), [listLeads, searchQuery, labelFilter, activeTabFilter]);
 
   // Seleciona a conversa e, se for real e tiver mensagens não lidas (contagem
   // real vinda do servidor E/OU marcação manual do operador via menu ⋮),
@@ -3195,18 +3295,27 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   // depois de já ter navegado manualmente pra outra conversa não reabriria
   // nada, porque o telefone sozinho não muda entre um clique e outro.
   const lastOpenedRequestIdRef = useRef<number | undefined>(undefined);
+  const lastRequestedSummaryRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!openLeadPhone || openLeadRequestId === undefined || openLeadRequestId === lastOpenedRequestIdRef.current) return;
     const key = financeContactKey(openLeadPhone);
     const exact = leads.find(l => l.isReal && l.phone === openLeadPhone);
     const matches = key ? leads.filter(l => l.isReal && financeContactKey(l.phone) === key) : [];
     const lead = exact ?? (matches.length === 1 ? matches[0] : undefined);
-    if (!lead) return;
+    if (!lead) {
+      const requestKey = activeTenant.id + ':' + openLeadRequestId;
+      if (lastRequestedSummaryRef.current !== requestKey && fetchListPageRef.current) {
+        lastRequestedSummaryRef.current = requestKey;
+        void fetchListPageRef.current('phone', 0, openLeadPhone);
+        if (key && key !== openLeadPhone) void fetchListPageRef.current('phone', 0, key);
+      }
+      return;
+    }
     lastOpenedRequestIdRef.current = openLeadRequestId;
     setShowArchived(false);
     setActiveTabFilter('all');
     handleSelectLead(lead);
-  }, [openLeadPhone, openLeadRequestId, leads]);
+  }, [openLeadPhone, openLeadRequestId, activeTenant.id, leads]);
 
   // Handlers to delete conversation, clear history, or delete single message
   const handleDeleteConversation = async (leadId: string, leadName: string) => {
@@ -4232,13 +4341,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
     () => archivedLeads.map((lead) => renderLeadRow(lead)),
     [archivedLeads, activeLeadId, flashLeadIds, openMenuForLeadId]
   );
-  // Renderização progressiva (ver visibleConversationCount acima): só as
-  // primeiras `visibleConversationCount` entram no DOM — o resto carrega
-  // conforme o operador rola a lista pra baixo.
-  const visibleFilteredLeads = useMemo(
-    () => filteredLeads.slice(0, visibleConversationCount),
-    [filteredLeads, visibleConversationCount]
-  );
+  const visibleFilteredLeads = filteredLeads;
   const filteredLeadRows = useMemo(
     () => visibleFilteredLeads.map((lead) => renderLeadRow(lead)),
     [visibleFilteredLeads, activeLeadId, flashLeadIds, openMenuForLeadId]
@@ -5030,7 +5133,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                     : 'bg-[#202c33] text-slate-300 hover:bg-slate-700'
                 }`}
               >
-                {t('all')} ({leads.length - archivedLeads.length})
+                {t('all')}{fullActiveListLoaded ? ' (' + listLeads.length + ')' : ''}
               </button>
               {/* TASK-0356 (clone visual do WhatsApp, pedido direto): no
                   mobile este chip some daqui e vira uma opção dentro do
@@ -5046,7 +5149,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                     : 'bg-[#202c33] text-slate-300 hover:bg-slate-700'
                 }`}
               >
-                {t('unread')} ({unreadLeadsCount})
+                {t('unread')}{unreadLeadsCount !== null ? ' (' + unreadLeadsCount + ')' : ''}
               </button>
               {/* Pedido direto (04/09/2026): filtro de janela de 24h vira
                   ícone + lista de opções (ao lado do ícone de Status), em
@@ -5108,7 +5211,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                         }`}
                       >
                         <span>{t('unread')}</span>
-                        <span>{unreadLeadsCount}</span>
+                        {unreadLeadsCount !== null && <span>{unreadLeadsCount}</span>}
                       </button>
                       <button
                         type="button"
@@ -5122,7 +5225,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                         }`}
                       >
                         <span>{t('chatWindowOpenLabel')}</span>
-                        <span>{windowOpenLeadsCount}</span>
+                        {windowOpenLeadsCount !== null && <span>{windowOpenLeadsCount}</span>}
                       </button>
                       <button
                         type="button"
@@ -5136,7 +5239,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                         }`}
                       >
                         <span>{t('chatWindowClosedLabel')}</span>
-                        <span>{windowClosedLeadsCount}</span>
+                        {windowClosedLeadsCount !== null && <span>{windowClosedLeadsCount}</span>}
                       </button>
                     </div>
                   </>
@@ -5233,7 +5336,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
             onScroll={handleConversationListScroll}
           >
             {/* Seção "Arquivadas" — colapsável, fixa no topo da lista, igual ao WhatsApp Web real */}
-            {archivedLeads.length > 0 && (
+            {(
               <div className="border-b border-slate-800/40">
                 <button
                   onClick={() => setShowArchived((v) => !v)}
@@ -5241,13 +5344,23 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                 >
                   <span className="flex items-center gap-2 text-xs font-medium">
                     <Archive className="w-3.5 h-3.5 text-slate-400" />
-                    {interpolate(t('chatArchivedCount'), { count: archivedLeads.length })}
+                    {isSpanish ? 'Archivadas' : 'Arquivadas'}
                   </span>
                   {showArchived ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                 </button>
                 {showArchived && (
                   <div className="divide-y divide-slate-800/40">
                     {archivedLeadRows}
+                    {archivedListPage.nextOffset !== null && (
+                      <button type="button" disabled={archivedListLoading}
+                        onClick={() => void fetchListPageRef.current?.('archived', archivedListPage.nextOffset ?? 0)}
+                        className="w-full py-2 text-xs text-emerald-300 disabled:opacity-50">
+                        {isSpanish ? 'Ver más archivadas' : 'Ver mais arquivadas'}
+                      </button>
+                    )}
+                    {archivedListPage.loaded && archivedLeadRows.length === 0 && (
+                      <p className="p-3 text-center text-xs text-slate-400">{isSpanish ? 'Sin conversaciones archivadas' : 'Sem conversas arquivadas'}</p>
+                    )}
                   </div>
                 )}
               </div>
@@ -5267,6 +5380,13 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
               <div className="p-8 text-center text-xs text-slate-500">
                 {t('selectConversation')}
               </div>
+            )}
+            {activeListPage.nextOffset !== null && (
+              <button type="button" disabled={listLoading}
+                onClick={() => void fetchListPageRef.current?.('active', activeListPage.nextOffset ?? 0)}
+                className="w-full py-3 text-xs text-emerald-300 disabled:opacity-50">
+                {isSpanish ? 'Ver más conversaciones' : 'Ver mais conversas'}
+              </button>
             )}
           </div>
           </div>

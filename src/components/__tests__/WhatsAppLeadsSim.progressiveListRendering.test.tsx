@@ -1,19 +1,5 @@
 // @vitest-environment jsdom
-/**
- * Achado real, pedido direto ("o aplicativo está um pouco lento e
- * travando" + "pode aplicar o segundo" = virtualização, fase 2). Com até
- * ~560 conversas em produção, renderizar TODAS as linhas no DOM de uma vez
- * só custa memória/pintura mesmo fora da área visível.
- *
- * Decisão de escopo (ver comentário em WhatsAppLeadsSim.tsx, perto de
- * `visibleConversationCount`): virtualização de verdade (posicionamento
- * absoluto + medição de altura por linha, já que etiquetas podem quebrar em
- * mais de uma linha) foi avaliada e descartada — sem navegador real pra
- * validar visualmente neste sandbox, o risco de sobrepor/cortar conteúdo na
- * tela mais usada do sistema não compensa. Em vez disso: carrega um lote
- * inicial (60) + mais conforme o operador rola a lista pra baixo, mesmo
- * padrão de "infinite scroll" já usado no histórico de mensagens.
- */
+// Regression: fetching, not just rendering, is paged.
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -21,6 +7,7 @@ import { WhatsAppLeadsSim } from '../WhatsAppLeadsSim';
 import { emptyKnowledgeBase } from '../AgentKnowledgeBase';
 import { AppPreferencesProvider } from '../../contexts/AppPreferencesContext';
 import { INITIAL_TENANTS } from '../../data/mockTenants';
+import { apiFetch } from '../../lib/apiClient';
 
 const jsonResponse = (body: unknown, ok = true) => ({
   ok,
@@ -52,7 +39,15 @@ vi.mock('../../lib/apiClient', () => ({
         unreadCount: 0,
         lastLeadMessageAt: new Date(Date.now() - i * 1000).toISOString(),
       }));
-      return jsonResponse({ conversations });
+      const params = new URL(url, 'https://local.test').searchParams;
+      const offset = Number(params.get('offset'));
+      const limit = Number(params.get('pageSize'));
+      const query = params.get('q');
+      const matches = query ? conversations.filter((c) => c.name.toLowerCase().includes(query.toLowerCase())) : conversations;
+      return jsonResponse({
+        conversations: matches.slice(offset, offset + limit),
+        nextOffset: offset + limit < matches.length ? offset + limit : null,
+      });
     }
     return jsonResponse({}, false);
   }),
@@ -95,12 +90,14 @@ describe('WhatsAppLeadsSim — carregamento progressivo da lista de conversas', 
     // devem ter sido renderizadas — nenhuma das últimas (ex: "Lead 149").
     expect(leadListRowRenderedIds.size).toBe(60);
     expect(screen.queryByText('Lead 149')).toBeNull();
+    expect(apiFetch).toHaveBeenCalledWith(expect.stringContaining('pageSize=60&offset=0&scope=active'));
 
     const scrollContainer = container.querySelector('.overflow-y-auto.divide-y') as HTMLElement;
     expect(scrollContainer).not.toBeNull();
 
     scrollListToBottom(scrollContainer);
     await waitFor(() => expect(leadListRowRenderedIds.size).toBe(120));
+    expect(apiFetch).toHaveBeenCalledWith(expect.stringContaining('pageSize=60&offset=60&scope=active'));
 
     scrollListToBottom(scrollContainer);
     await waitFor(() => expect(leadListRowRenderedIds.size).toBe(150));
@@ -108,5 +105,19 @@ describe('WhatsAppLeadsSim — carregamento progressivo da lista de conversas', 
     // Rolar de novo no fim não deve tentar passar do total real de conversas.
     scrollListToBottom(scrollContainer);
     expect(leadListRowRenderedIds.size).toBe(150);
+  });
+
+  it('searches for a contact beyond the first page on the server', async () => {
+    leadListRowRenderedIds = new Set();
+    render(
+      <AppPreferencesProvider>
+        <WhatsAppLeadsSim onSaveTranscript={vi.fn()} activeTenant={INITIAL_TENANTS[0]} knowledgeBase={emptyKnowledgeBase} />
+      </AppPreferencesProvider>
+    );
+    await waitFor(() => expect(screen.getAllByText('Lead 000').length).toBeGreaterThan(0));
+    expect(screen.queryByText('Lead 149')).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText(/buscar|pesquisar/i), { target: { value: 'Lead 149' } });
+    await waitFor(() => expect(screen.getByText('Lead 149')).toBeTruthy());
+    expect(apiFetch).toHaveBeenCalledWith(expect.stringContaining('q=Lead+149'));
   });
 });
