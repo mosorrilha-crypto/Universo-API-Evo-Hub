@@ -5,6 +5,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { LeadInfo, TranscriptionResult, SavedTranscriptItem, ChatMessage, FullConversationAnalysis, AgentKnowledgeBase, Tenant, type ActiveTab, type ContactAgentContext, type ContactJourneyEvent, type EscalationInfo, type FinancialTransaction, type PaymentMethod, type PaymentStatus } from '../types';
 import { blobToBase64, createSpeechAudioBlob } from '../utils/audioUtils';
 import { apiFetch, getTenantOverride } from '../lib/apiClient';
+import { useEscalationPage } from '../hooks/useEscalationPage';
 import { formatChatDateLabel, isNewChatDateGroup } from '../lib/chatDate';
 import { REENGAGEMENT_HINT } from '../lib/reengagementHint';
 import { labelColorClasses, avatarColorClasses, getInitials } from '../utils/leadDisplay';
@@ -166,16 +167,9 @@ interface WhatsAppLeadsSimProps {
   onDeleteLead?: (leadId: string) => void;
   /** Contador de escalonamentos pendentes (não resolvidos) do tenant — pro atalho na caixa de ferramentas do operador, mesmo dado que já alimenta o badge da aba "Escalonamentos" no Header. */
   escalationsPendingCount?: number;
-  /** TASK-0187 (pedido direto, 01/09/2026): lista completa (não só o
-      contador) — usada pra achar e manter visível dentro da própria
-      conversa aberta um escalonamento real ainda não resolvido do lead
-      atual (revisor pré-envio bloqueou uma resposta, IA escalou pra
-      humano, etc.). O sinal que já existia (aiReplyStatusByPhone via SSE)
-      é transitório — some sozinho depois de 9s mesmo que ninguém tenha
-      visto, achado real relatado: "às vezes o revisor trava a conversa e eu
-      não consigo perceber". Este é persistente até o escalonamento ser
-      resolvido de verdade. */
-  escalations?: EscalationInfo[];
+  /** Escalonamentos do contato só quando o Atendimento está visível. */
+  escalationLookupEnabled?: boolean;
+  escalationRevision?: number;
   /** Troca a aba ativa do app pra "Escalonamentos" — pedido real do operador: ter um atalho aqui, sem precisar navegar pela barra de abas do topo. */
   onGoToEscalations?: () => void;
   /** Telefone de um lead pra abrir a conversa dele automaticamente — usado pelo botão "Voltar pra conversa" no card de Escalonamento (App.tsx troca a aba pra "whatsapp" e passa o telefone aqui). */
@@ -450,7 +444,8 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   onAddNewLead,
   onDeleteLead,
   escalationsPendingCount = 0,
-  escalations = [],
+  escalationLookupEnabled = false,
+  escalationRevision = 0,
   onGoToEscalations,
   onGoToAgenda,
   onGoToCrm,
@@ -3073,24 +3068,28 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
     setPaymentProofDraft({ leadName: selectedLead.name, leadPhone: selectedLead.phone, extraction: null });
   }, [selectedLead]);
 
-  // TASK-0267 (pedido direto): histórico completo de escalonamentos DESTE
-  // contato — antes só existia o alerta do escalonamento ATIVO (banner no
-  // topo da conversa, achado ~linha 4172) ou a fila geral de Pendências
-  // (todos os leads misturados); não tinha como ver, dentro da própria
-  // conversa, os escalonamentos passados de um contato específico pra
-  // ajudar a decidir o que fazer agora (ex: já escalou antes por esse
-  // mesmo motivo?). Mais recente primeiro.
-  const leadEscalationHistory = useMemo(() => {
-    const phone = selectedLead?.phone;
-    if (!phone) return [];
-    return escalations
-      .filter((e) => e.phone === phone)
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }, [escalations, selectedLead?.phone]);
+  const escalationPhone = escalationLookupEnabled && selectedLead?.isReal ? selectedLead.phone : null;
+  const escalationParams = escalationPhone ? new URLSearchParams({ phone: escalationPhone }).toString() : null;
+  const activeContactEscalation = useEscalationPage(
+    activeTenant.id, escalationParams ? `${escalationParams}&filter=pending&pageSize=1` : null, escalationRevision,
+  )?.page?.escalations[0];
+  const [contactHistoryOffset, setContactHistoryOffset] = useState({ phone: '', offset: 0 });
+  const historyOpen = rightPanelTab === 'escalations' && (showRightPanel || (mobileAnalysisOpen && mobileThreadOpen));
+  const historyOffset = contactHistoryOffset.phone === escalationPhone ? contactHistoryOffset.offset : 0;
+  const contactHistory = useEscalationPage(
+    activeTenant.id,
+    escalationParams && historyOpen ? `${escalationParams}&filter=all&pageSize=20&offset=${historyOffset}` : null,
+    escalationRevision,
+    30000,
+  );
+  const leadEscalationHistory = contactHistory?.page?.escalations || [];
 
   const renderEscalationHistoryPanel = () => (
     <div className="p-3 space-y-2.5 overflow-y-auto">
-      {leadEscalationHistory.length === 0 ? (
+      {contactHistory?.failed && <p role="status" className="text-xs text-amber-300">{isSpanish ? 'No se pudo actualizar el historial.' : 'Não foi possível atualizar o histórico.'}</p>}
+      {!contactHistory?.page && !contactHistory?.failed ? (
+        <p role="status" className="text-xs text-slate-400">{isSpanish ? 'Cargando historial…' : 'Carregando histórico…'}</p>
+      ) : leadEscalationHistory.length === 0 && !contactHistory?.failed ? (
         <p className="text-xs text-slate-500 text-center py-6">
           {isSpanish ? 'Ningún escalamiento registrado para este contacto.' : 'Nenhum escalonamento registrado para este contato.'}
         </p>
@@ -3129,6 +3128,12 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
             </div>
           );
         })
+      )}
+      {escalationPhone && (historyOffset > 0 || contactHistory?.page?.nextOffset != null) && (
+        <div className="flex justify-end gap-2 text-xs text-sky-300">
+          {historyOffset > 0 && <button type="button" onClick={() => setContactHistoryOffset({ phone: escalationPhone, offset: Math.max(0, historyOffset - 20) })}>Anterior</button>}
+          {contactHistory?.page?.nextOffset != null && <button type="button" onClick={() => setContactHistoryOffset({ phone: escalationPhone, offset: contactHistory.page.nextOffset ?? 0 })}>{isSpanish ? 'Siguiente' : 'Próxima'}</button>}
+        </div>
       )}
     </div>
   );
@@ -6049,9 +6054,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                   fonte/padding menores — mesma prioridade visual de antes,
                   só menos pesado na tela. */}
               {(selectedLead as any)?.isReal && (() => {
-                const activeEscalation = escalations.find(
-                  (e) => e.phone === selectedLead.phone && e.status !== 'resolved' && e.status !== 'archived' && !e.resolved,
-                );
+                const activeEscalation = activeContactEscalation;
                 if (!activeEscalation) return null;
                 return (
                   <div className="bg-amber-950/40 border-b border-amber-800/40 px-3 py-1.5 flex items-start gap-2">

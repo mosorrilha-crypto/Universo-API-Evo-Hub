@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { LeadInfo, CRMStage, UserProfile, CRMOperatorNote, CRMTask, LeadSourceChannel, EscalationInfo, FinancialTransaction } from '../types';
 import { crmProbability, formatCrmTaskDate } from '../lib/crmPresentation';
+import { CrmLeadAiControl } from './crm/CrmLeadAiControl';
 import { AutoResizeTextarea } from './AutoResizeTextarea';
 import { useAppPreferences } from '../contexts/AppPreferencesContext';
 import {
@@ -137,8 +138,8 @@ export const OperatorCRM: React.FC<OperatorCRMProps> = ({
 
     const newLead: LeadInfo = {
       // [CRM] id precisa bater com o mesmo esquema (`real-${phone}`) que
-      // GET /api/crm/leads usa pra leads reais — senão o próximo polling
-      // (App.tsx, a cada 8s) cria uma linha DUPLICADA pro mesmo telefone
+      // GET /api/crm/leads usa pra leads reais — senão a próxima atualização
+      // cria uma linha DUPLICADA pro mesmo telefone
       // assim que o cadastro é persistido de verdade no servidor.
       id: `real-${leadPhone.trim()}`,
       name: leadName.trim(),
@@ -799,6 +800,13 @@ export const OperatorCRM: React.FC<OperatorCRMProps> = ({
                   </button>
                 )}
               </div>
+
+              {selectedLead.isReal && (
+                <div key={selectedLead.phone} className="mt-3">
+                  <CrmLeadAiControl phone={selectedLead.phone}
+                    hasConversation={selectedLead.hasConversation === true} isSpanish={isSpanish} />
+                </div>
+              )}
 
               <p className="mt-3 text-[11px] text-slate-400">{isSpanish ? 'Marcar como ganado no genera cobro ni confirma pago. Registrá el cobro por separado en Finanzas.' : 'Marcar como ganho não gera cobrança nem confirma pagamento. Registre a cobrança separadamente no Financeiro.'}</p>
 

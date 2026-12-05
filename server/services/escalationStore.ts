@@ -389,8 +389,67 @@ function statusRank(status: EscalationStatus): number {
   return ({ open: 0, assigned: 1, awaiting_customer: 2, resolved: 3, archived: 4 } as const)[status];
 }
 
-export async function listEscalations(tenantId: string, options: { includeArchived?: boolean } = {}): Promise<Escalation[]> {
-  const { data, error } = await getDb().from('escalations').select('*').eq('tenant_id', tenantId);
+export type EscalationPageStatus = 'pending' | 'resolved' | 'archived' | 'all';
+export type EscalationPageAge = 'all' | 'recent' | 'old';
+
+const PENDING_ESCALATION_STATUSES = ['open', 'assigned', 'awaiting_customer'];
+
+/** HEAD + exact count: badge polling must transfer no escalation rows. */
+export async function countPendingEscalations(tenantId: string, overdueBefore?: string): Promise<number> {
+  let query = getDb().from('escalations').select('id', { count: 'exact', head: true })
+    .eq('tenant_id', tenantId)
+    .eq('resolved', false)
+    .is('deleted_at', null)
+    .in('status', PENDING_ESCALATION_STATUSES);
+  if (overdueBefore) query = query.lt('due_at', overdueBefore);
+  const { count, error } = await query;
+  if (error) throw error;
+  if (count === null || count === undefined) throw new Error('Contagem de pendências indisponível.');
+  return count;
+}
+
+export async function listEscalationsPage(tenantId: string, options: {
+  status: EscalationPageStatus;
+  age: EscalationPageAge;
+  offset: number;
+  pageSize: number;
+  phone?: string;
+  now: number;
+}): Promise<{ escalations: Escalation[]; nextOffset: number | null; total: number | null }> {
+  const { status, age, offset, pageSize, phone, now } = options;
+  // Only the queue displays a global total for the selected filter. The
+  // per-contact card uses an extra row to detect the next history page.
+  let query = getDb().from('escalations').select('*', phone ? {} : { count: 'exact' }).eq('tenant_id', tenantId);
+  if (phone) query = query.eq('phone', phone);
+  if (status === 'pending') {
+    query = query.eq('resolved', false).is('deleted_at', null).in('status', PENDING_ESCALATION_STATUSES);
+    // Earliest SLA first across the whole queue, not just within a page.
+    // Contact cards prioritize the newest open case and never inspect other contacts.
+    if (!phone) query = query.order('due_at', { ascending: true, nullsFirst: false });
+  } else if (status === 'resolved') {
+    query = query.is('deleted_at', null).in('status', [...PENDING_ESCALATION_STATUSES, 'resolved'])
+      .or('resolved.eq.true,status.eq.resolved');
+  } else if (status === 'archived') {
+    query = query.eq('status', 'archived');
+  }
+  if (age !== 'all') {
+    const cutoff = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString();
+    query = age === 'old' ? query.lt('created_at', cutoff) : query.gte('created_at', cutoff);
+  }
+  const { data, error, count } = await query
+    .order('created_at', { ascending: false })
+    .order('id', { ascending: true })
+    .range(offset, offset + pageSize - (phone ? 0 : 1));
+  if (error) throw error;
+  const rows = (data || []) as EscalationRow[];
+  const hasMore = phone ? rows.length > pageSize : count !== null && offset + pageSize < count;
+  return { escalations: rows.slice(0, pageSize).map(toEscalation), nextOffset: hasMore ? offset + pageSize : null, total: count };
+}
+
+export async function listEscalations(tenantId: string, options: { includeArchived?: boolean; phone?: string } = {}): Promise<Escalation[]> {
+  let query = getDb().from('escalations').select('*').eq('tenant_id', tenantId);
+  if (options.phone) query = query.eq('phone', options.phone);
+  const { data, error } = await query;
   if (error) throw error;
   return ((data as EscalationRow[]) || [])
     .map(toEscalation)

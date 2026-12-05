@@ -53,11 +53,34 @@ beforeEach(() => {
     if (typeof url === 'string' && url.includes('/api/google-calendar/upcoming-events')) {
       return { ok: true, json: async () => ({ events: [] }) } as Response;
     }
+    if (url === '/api/crm/contact-options') {
+      return { ok: true, json: async () => ({ contacts: [{ name: 'Contato carregado sob demanda', phone: '595980001234' }] }) } as Response;
+    }
     return { ok: true, json: async () => ({}) } as Response;
   });
 });
 
 describe('AgendaFinanceiroCenter — "Novo agendamento" conectado ao catálogo', () => {
+  it('só busca contatos ao abrir a ficha de agendamento e usa o telefone da escolha', async () => {
+    render(<AgendaFinanceiroCenter {...baseProps()} leads={[]} />);
+    await waitFor(() => expect(api.apiFetch).toHaveBeenCalled());
+    expect(api.apiFetch.mock.calls.some(([url]) => String(url).startsWith('/api/crm/'))).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /Novo agendamento/ }));
+    const option = await screen.findByRole('option', { name: 'Contato carregado sob demanda · 595980001234' });
+    const select = screen.getByRole('combobox', { name: 'Cliente do CRM' });
+    fireEvent.change(select, { target: { value: (option as HTMLOptionElement).value } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Serviço do catálogo (opcional)' }), { target: { value: 'prod-1' } });
+    fireEvent.change(screen.getByLabelText('Data'), { target: { value: '2026-09-10' } });
+    fireEvent.change(screen.getByLabelText('Hora'), { target: { value: '10:00' } });
+    fireEvent.click(screen.getByRole('button', { name: /Criar agendamento e cobrança/ }));
+    await waitFor(() => expect(api.apiFetch).toHaveBeenCalledWith(
+      '/api/conversations/595980001234/manual-appointment',
+      expect.objectContaining({ method: 'POST' })
+    ));
+    expect(api.apiFetch.mock.calls.filter(([url]) => String(url).startsWith('/api/crm/')).map(([url]) => url))
+      .toEqual(['/api/crm/contact-options']);
+  });
+
   it('escolher um serviço do catálogo preenche Serviço e Valor automaticamente', async () => {
     render(<AgendaFinanceiroCenter {...baseProps()} />);
     await waitFor(() => expect(api.apiFetch).toHaveBeenCalled());

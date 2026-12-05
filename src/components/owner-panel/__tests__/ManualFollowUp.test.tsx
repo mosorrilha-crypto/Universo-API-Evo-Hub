@@ -10,15 +10,15 @@ const response = (value: unknown, ok = true) => ({ ok, json: async () => value }
 describe('Acompanhamento manual', () => {
   it('exibe também o horário dos retornos criados no CRM', async () => {
     const dueDate = '2026-11-21T14:30:00.000Z';
-    vi.mocked(apiFetch).mockResolvedValueOnce(response({ leads: [{ phone: '123', tasks: [{ id: 'scheduled', title: 'Retorno com horário', dueDate, completed: false, assignedOperator: '' }] }] }));
+    vi.mocked(apiFetch).mockResolvedValueOnce(response({ lead: { phone: '123', tasks: [{ id: 'scheduled', title: 'Retorno com horário', dueDate, completed: false, assignedOperator: '' }] } }));
     render(<ManualFollowUp phone="123" />);
     const expected = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(dueDate));
     expect(await screen.findByText(expected)).toBeTruthy();
   });
   it('preserva tarefas recentes e registra retorno no CRM sem chamar IA', async () => {
     const existing = { id: 'other', title: 'Tarefa de outro operador', dueDate: '2026-11-20', completed: false, assignedOperator: 'Ana' };
-    vi.mocked(apiFetch).mockResolvedValueOnce(response({ leads: [{ phone: '123', assignedOperator: 'Ana', tasks: [] }] }))
-      .mockResolvedValueOnce(response({ leads: [{ phone: '123', tasks: [existing] }] }))
+    vi.mocked(apiFetch).mockResolvedValueOnce(response({ lead: { phone: '123', assignedOperator: 'Ana', tasks: [] } }))
+      .mockResolvedValueOnce(response({ lead: { phone: '123', tasks: [existing], crmVersion: '2026-11-19T00:00:00Z' } }))
       .mockImplementationOnce(async (_path, options) => response({ leadState: { phone: '123', ...JSON.parse(String(options?.body)) } }));
     render(<ManualFollowUp phone="123" />);
     await waitFor(() => expect((screen.getByLabelText('Responsável') as HTMLInputElement).value).toBe('Ana'));
@@ -32,11 +32,12 @@ describe('Acompanhamento manual', () => {
     expect(patch.tasks[0]).toEqual(existing);
     expect(patch.tasks[1]).toMatchObject({ title: 'Confirmar serviço', dueDate: '2026-11-21', assignedOperator: 'Ana', completed: false });
     expect(patch.assignedOperator).toBe('Ana');
-    expect(vi.mocked(apiFetch).mock.calls.every(([path]) => String(path).startsWith('/api/crm/leads'))).toBe(true);
+    expect(vi.mocked(apiFetch).mock.calls.every(([path]) => path === '/api/crm/leads/123')).toBe(true);
+    expect(patch.expectedUpdatedAt).toBe('2026-11-19T00:00:00Z');
   });
   it('mostra falha de gravação e conserva o rascunho', async () => {
-    vi.mocked(apiFetch).mockResolvedValueOnce(response({ leads: [] }))
-      .mockResolvedValueOnce(response({ leads: [] }))
+    vi.mocked(apiFetch).mockResolvedValueOnce(response({ lead: null }))
+      .mockResolvedValueOnce(response({ lead: null }))
       .mockResolvedValueOnce(response({ error: 'Falha ao salvar' }, false));
     render(<ManualFollowUp phone="456" />);
     await waitFor(() => expect((screen.getByText('Salvar acompanhamento') as HTMLButtonElement).disabled).toBe(false));
@@ -49,10 +50,10 @@ describe('Acompanhamento manual', () => {
   });
   it('não grava quando a empresa muda enquanto busca tarefas recentes', async () => {
     vi.mocked(getTenantOverride).mockReturnValue('empresa-a');
-    vi.mocked(apiFetch).mockResolvedValueOnce(response({ leads: [] }))
+    vi.mocked(apiFetch).mockResolvedValueOnce(response({ lead: null }))
       .mockImplementationOnce(async () => {
         vi.mocked(getTenantOverride).mockReturnValue('empresa-b');
-        return response({ leads: [] });
+        return response({ lead: null });
       });
     render(<ManualFollowUp phone="789" />);
     await waitFor(() => expect((screen.getByText('Salvar acompanhamento') as HTMLButtonElement).disabled).toBe(false));
