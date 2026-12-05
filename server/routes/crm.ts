@@ -1,6 +1,6 @@
 import { Router, type RequestHandler } from 'express';
 import { listCrmConversationSummaries } from '../services/conversationStore';
-import { listCrmLeadStates, upsertCrmLeadState, deleteCrmLeadState, CrmConflictError, type CrmLeadState } from '../services/crmStore';
+import { readCrmConversationAiPause, getCrmFollowUpState, listCrmContactOptions, listCrmLeadStates, upsertCrmLeadState, deleteCrmLeadState, CrmConflictError, type CrmLeadState } from '../services/crmStore';
 import type { AuthenticatedRequest } from '../middleware/auth';
 import { asyncHandler } from '../middleware/asyncHandler';
 import { resolveTenantId } from '../middleware/rbac';
@@ -67,6 +67,25 @@ export function createCrmRouter({ authenticateToken }: CrmRouterDeps): Router {
     }
 
     res.json({ leads });
+  }));
+
+  router.get('/api/crm/contact-options', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {
+    res.json({ contacts: await listCrmContactOptions(tenantOf(req)) });
+  }));
+
+  router.get('/api/crm/leads/:phone/ai-pause', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const phone = req.params.phone;
+    if (!phone || phone.length > 50) return res.status(400).json({ error: 'Telefone inválido.' });
+    const paused = await readCrmConversationAiPause(tenantOf(req), phone);
+    if (paused === null) return res.status(404).json({ error: 'Conversa não encontrada.' });
+    res.json({ paused });
+  }));
+
+  router.get('/api/crm/leads/:phone', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {
+    if (!req.params.phone || req.params.phone.length > 50) {
+      return res.status(400).json({ error: 'Telefone inválido.' });
+    }
+    res.json({ lead: await getCrmFollowUpState(tenantOf(req), req.params.phone) });
   }));
 
   router.patch('/api/crm/leads/:phone', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {

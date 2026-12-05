@@ -73,6 +73,40 @@ export async function listCrmLeadStates(tenantId: string): Promise<CrmLeadState[
   return (data as CrmLeadStateRow[]).map(toCrmLeadState);
 }
 
+/** Exact contact lookup for the Atendimento follow-up form. */
+export async function getCrmFollowUpState(tenantId: string, phone: string) {
+  const { data, error } = await getDb().from('crm_lead_state')
+    .select('phone, assigned_operator, tasks, updated_at')
+    .eq('tenant_id', tenantId).eq('phone', phone).maybeSingle();
+  if (error) throw error;
+  if (!data) return null;
+  return { phone: data.phone, assignedOperator: data.assigned_operator, tasks: data.tasks || [], crmVersion: data.updated_at };
+}
+
+/** Reading pause from CRM never fetches contacts in bulk or their messages. */
+export async function readCrmConversationAiPause(tenantId: string, phone: string): Promise<boolean | null> {
+  const { data, error } = await getDb().from('conversations').select('ai_blocked_at')
+    .eq('tenant_id', tenantId).eq('phone', phone).maybeSingle();
+  if (error) throw error;
+  return data ? Boolean(data.ai_blocked_at) : null;
+}
+
+/** Scheduling and revenue forms need labels, not CRM notes, tasks or message history. */
+export async function listCrmContactOptions(tenantId: string) {
+  const db = getDb();
+  const [conversations, manual] = await Promise.all([
+    db.from('conversations').select('phone, name').eq('tenant_id', tenantId).order('updated_at', { ascending: false }),
+    db.from('crm_lead_state').select('phone, name').eq('tenant_id', tenantId),
+  ]);
+  if (conversations.error) throw conversations.error;
+  if (manual.error) throw manual.error;
+  const choices = new Map<string, { phone: string; name: string }>();
+  const names = new Map<string, string | null>((manual.data || []).map(row => [row.phone, row.name]));
+  for (const row of conversations.data || []) choices.set(row.phone, { phone: row.phone, name: row.name || names.get(row.phone) || row.phone });
+  for (const row of manual.data || []) if (!choices.has(row.phone)) choices.set(row.phone, { phone: row.phone, name: row.name || row.phone });
+  return [...choices.values()];
+}
+
 export interface CrmLeadStatePatch {
   name?: string;
   email?: string;

@@ -138,6 +138,39 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [submittingRecurring, setSubmittingRecurring] = useState(false);
 
+  const needsContactOptions = Boolean(appointmentDialog) || transactionDialog === 'income';
+  const [contactOptions, setContactOptions] = useState<{
+    status: 'loading' | 'ready' | 'error'; items: LeadInfo[];
+  }>({ status: 'loading', items: [] });
+  useEffect(() => {
+    if (!needsContactOptions) return;
+    const controller = new AbortController();
+    setContactOptions({ status: 'loading', items: [] });
+    void apiFetch('/api/crm/contact-options', { signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error('Contatos indisponíveis');
+        const data = await res.json() as { contacts: Array<{ phone: string; name: string }> };
+        if (controller.signal.aborted) return;
+        setContactOptions({
+          status: 'ready',
+          items: data.contacts.map(({ phone, name }) => ({ id: `real-${phone}`, phone, name, status: 'pending', timestamp: '', isReal: true })),
+        });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setContactOptions({ status: 'error', items: [] });
+        }
+      });
+    return () => controller.abort();
+  }, [needsContactOptions]);
+  const localContactOptions = useMemo(() => {
+    if (contactOptions.status !== 'ready') return leads;
+    const byId = new Map(leads.filter(lead => !lead.isReal).map(lead => [lead.id, lead]));
+    for (const lead of contactOptions.items) byId.set(lead.id, lead);
+    return [...byId.values()];
+  }, [leads, contactOptions]);
+  const contactOptionsStatus = contactOptions.status;
+
   const formatMoney = (amount: number) => new Intl.NumberFormat(displayLocale, { style: 'currency', currency }).format(amount);
   const monthLabel = calendarDate.toLocaleDateString(displayLocale, { month: 'long', year: 'numeric' });
 
@@ -277,7 +310,7 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
     const amount = Number(form.get('amount') || 0);
     const source = String(form.get('source') || 'unknown');
     if (!service || !date || !time) return;
-    const selectedLead = leads.find((lead) => lead.id === clientId);
+    const selectedLead = localContactOptions.find((lead) => lead.id === clientId);
     const phone = selectedLead?.phone || clientPhone;
     const isEdit = appointmentDialog?.mode === 'edit' && !!appointmentDialog.event;
     // TASK-0270 (achado real ao investigar "não consigo remarcar no
@@ -368,7 +401,7 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
     const amount = Number(form.get('amount') || 0);
     const description = String(form.get('description') || '').trim();
     const clientId = String(form.get('clientId') || '');
-    const selectedLead = leads.find((lead) => lead.id === clientId);
+    const selectedLead = localContactOptions.find((lead) => lead.id === clientId);
     if (!description || !Number.isFinite(amount) || amount <= 0) return;
     setSubmitting(true);
     const isExpense = transactionDialog === 'expense';
@@ -873,8 +906,8 @@ export const AgendaFinanceiroCenter: React.FC<AgendaFinanceiroCenterProps> = ({
         </section>
       )}
 
-      {appointmentDialog && <AppointmentDialog dialog={appointmentDialog} leads={leads} currency={currency} isSpanish={isSpanish} onClose={() => setAppointmentDialog(null)} onSubmit={saveAppointment} submitting={submitting} catalogProducts={catalogProducts} />}
-      {transactionDialog && <TransactionDialog kind={transactionDialog} leads={leads} currency={currency} isSpanish={isSpanish} onClose={() => setTransactionDialog(null)} onSubmit={saveTransaction} submitting={submitting} />}
+      {appointmentDialog && <AppointmentDialog dialog={appointmentDialog} leads={localContactOptions} contactOptionsStatus={contactOptionsStatus} currency={currency} isSpanish={isSpanish} onClose={() => setAppointmentDialog(null)} onSubmit={saveAppointment} submitting={submitting} catalogProducts={catalogProducts} />}
+      {transactionDialog && <TransactionDialog kind={transactionDialog} leads={localContactOptions} contactOptionsStatus={contactOptionsStatus} currency={currency} isSpanish={isSpanish} onClose={() => setTransactionDialog(null)} onSubmit={saveTransaction} submitting={submitting} />}
       {paymentDialog && <PaymentDialog event={paymentDialog} currency={currency} isSpanish={isSpanish} onClose={() => setPaymentDialog(null)} onSubmit={savePayment} submitting={submitting} />}
       {recurringDialogOpen && <RecurringExpenseDialog currency={currency} isSpanish={isSpanish} onClose={() => setRecurringDialogOpen(false)} onSubmit={saveRecurringExpense} submitting={submittingRecurring} />}
     </div>
@@ -902,7 +935,7 @@ function Metric({ icon, label, value, note, tone }: { icon: React.ReactNode; lab
   return <article className="agenda-financeiro-workspace__metric-card rounded-2xl border border-slate-800 bg-slate-900/75 p-4 shadow-lg"><div className="flex items-center justify-between"><span className="text-xs font-semibold text-slate-400">{label}</span><span className={`rounded-lg border p-2 ${tones[tone]}`}>{icon}</span></div><p className="mt-4 text-2xl font-black tracking-tight text-white">{value}</p><p className="mt-1 text-[11px] text-slate-500">{note}</p></article>;
 }
 
-function AppointmentDialog({ dialog, leads, currency, isSpanish, onClose, onSubmit, submitting, catalogProducts = [] }: { dialog: AppointmentDialogState; leads: LeadInfo[]; currency: string; isSpanish: boolean; onClose: () => void; onSubmit: (event: React.FormEvent<HTMLFormElement>) => void; submitting: boolean; catalogProducts?: AgentProduct[] }) {
+function AppointmentDialog({ dialog, leads, contactOptionsStatus, currency, isSpanish, onClose, onSubmit, submitting, catalogProducts = [] }: { dialog: AppointmentDialogState; leads: LeadInfo[]; contactOptionsStatus: 'loading' | 'ready' | 'error'; currency: string; isSpanish: boolean; onClose: () => void; onSubmit: (event: React.FormEvent<HTMLFormElement>) => void; submitting: boolean; catalogProducts?: AgentProduct[] }) {
   const initialWallClock = dialog.event ? toAgendaWallClock(dialog.event.startIso) : dialog.initialDate ? `${dialog.initialDate}T12:00:00` : toAgendaWallClock(new Date());
   const cleanSummary = dialog.event?.summary.replace(/^\[[^\]]+\]\s*/, '') || '';
   // TASK-0351 (pedido direto): "serviços poderia estar conectado ao
@@ -930,7 +963,11 @@ function AppointmentDialog({ dialog, leads, currency, isSpanish, onClose, onSubm
     setDurationMinutes(product.durationMinutes && product.durationMinutes > 0 ? product.durationMinutes : 60);
   };
 
-  return <DialogShell title={dialog.mode === 'new' ? (isSpanish ? 'Nuevo agendamiento' : 'Novo agendamento') : (isSpanish ? 'Editar agendamiento' : 'Editar agendamento')} description={isSpanish ? 'El servicio, la agenda y el cobro quedan vinculados en el mismo flujo.' : 'O serviço, a agenda e a cobrança ficam vinculados ao mesmo fluxo.'} onClose={onClose}><form onSubmit={onSubmit} className="space-y-4 pt-5">{dialog.mode === 'edit' && <p className="text-[10px] leading-relaxed text-slate-500">{isSpanish ? 'Un evento creado directamente en Google Calendar (fuera de WhatsApp) no aparece en la Ficha del contacto hasta vincularlo aquí a un cliente/teléfono — no crea otro evento ni duplica nada.' : 'Um evento criado direto no Google Calendar (fora do WhatsApp) não aparece na Ficha do contato até ser vinculado aqui a um cliente/telefone — não cria outro evento nem duplica nada.'}</p>}<div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field label={dialog.mode === 'edit' ? (isSpanish ? 'Vincular a un cliente del CRM (opcional)' : 'Vincular a um cliente do CRM (opcional)') : (isSpanish ? 'Cliente del CRM' : 'Cliente do CRM')}><select name="clientId" defaultValue="" className={inputClass}><option value="">{isSpanish ? 'Seleccionar cliente' : 'Selecionar cliente'}</option>{leads.map((lead) => <option key={lead.id} value={lead.id}>{lead.name} · {lead.phone}</option>)}</select></Field><Field label={dialog.mode === 'edit' ? (isSpanish ? 'O vincular por teléfono (opcional)' : 'Ou vincular por telefone (opcional)') : (isSpanish ? 'Teléfono para cliente sin registro' : 'Telefone para cliente avulso')}><input name="clientPhone" placeholder="Ej.: 595 981 123456" className={inputClass} /></Field></div><Field label={isSpanish ? 'Nombre de la clienta (opcional)' : 'Nome do cliente (opcional)'}><input name="clientName" placeholder={isSpanish ? 'Usado para identificar el registro sin cuenta' : 'Usado para identificar o cadastro avulso'} className={inputClass} /></Field>{bookableProducts.length > 0 && <Field label={isSpanish ? 'Servicio del catálogo (opcional)' : 'Serviço do catálogo (opcional)'}><select value={selectedProductId} onChange={(event) => handleSelectProduct(event.target.value)} className={inputClass}><option value="">{isSpanish ? 'Personalizado (escribir abajo)' : 'Personalizado (digitar abaixo)'}</option>{bookableProducts.map((product) => <option key={product.id} value={product.id}>{product.name}{typeof product.priceAmount === 'number' ? ` — ${product.priceAmount}` : ''}</option>)}</select></Field>}<Field label={isSpanish ? 'Servicio' : 'Serviço'}><input name="service" required value={serviceText} onChange={(event) => setServiceText(event.target.value)} placeholder={isSpanish ? 'Ej.: Diseño de cejas' : 'Ex.: Design de sobrancelhas'} className={inputClass} /></Field><input type="hidden" name="durationMinutes" value={durationMinutes} /><div className="grid grid-cols-2 gap-4"><Field label={isSpanish ? 'Fecha' : 'Data'}><input name="date" type="date" required defaultValue={initialWallClock.slice(0, 10)} className={inputClass} /></Field><Field label={isSpanish ? 'Hora' : 'Hora'}><input name="time" type="time" required defaultValue={initialWallClock.slice(11, 16)} className={inputClass} /></Field></div><div className="grid grid-cols-2 gap-4"><Field label={`${isSpanish ? 'Valor del cobro' : 'Valor da cobrança'} (${currency})`}><input name="amount" type="number" min="0" step="0.01" value={amountText} onChange={(event) => setAmountText(event.target.value)} disabled={dialog.mode === 'edit'} placeholder="0" className={inputClass} /></Field><Field label={isSpanish ? 'Origen' : 'Origem'}><select name="source" defaultValue="unknown" className={inputClass}><option value="unknown">{isSpanish ? 'Sin origen identificado' : 'Sem origem identificada'}</option><option value="ads">Ads</option><option value="referral">{isSpanish ? 'Recomendación' : 'Indicação'}</option><option value="organic">{isSpanish ? 'Orgánico' : 'Orgânico'}</option></select></Field></div><button type="submit" disabled={submitting} className="w-full rounded-xl bg-emerald-400 py-3 text-xs font-black text-slate-950 transition-opacity disabled:opacity-50">{submitting ? (isSpanish ? 'Guardando...' : 'Salvando...') : dialog.mode === 'new' ? (isSpanish ? 'Crear agendamiento y cobro' : 'Criar agendamento e cobrança') : (isSpanish ? 'Guardar cambios' : 'Salvar alterações')}</button></form></DialogShell>;
+  return <DialogShell title={dialog.mode === 'new' ? (isSpanish ? 'Nuevo agendamiento' : 'Novo agendamento') : (isSpanish ? 'Editar agendamiento' : 'Editar agendamento')} description={isSpanish ? 'El servicio, la agenda y el cobro quedan vinculados en el mismo flujo.' : 'O serviço, a agenda e a cobrança ficam vinculados ao mesmo fluxo.'} onClose={onClose}><form onSubmit={onSubmit} className="space-y-4 pt-5">{dialog.mode === 'edit' && <p className="text-[10px] leading-relaxed text-slate-500">{isSpanish ? 'Un evento creado directamente en Google Calendar (fuera de WhatsApp) no aparece en la Ficha del contacto hasta vincularlo aquí a un cliente/teléfono — no crea otro evento ni duplica nada.' : 'Um evento criado direto no Google Calendar (fora do WhatsApp) não aparece na Ficha do contato até ser vinculado aqui a um cliente/telefone — não cria outro evento nem duplica nada.'}</p>}<div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field label={dialog.mode === 'edit' ? (isSpanish ? 'Vincular a un cliente del CRM (opcional)' : 'Vincular a um cliente do CRM (opcional)') : (isSpanish ? 'Cliente del CRM' : 'Cliente do CRM')}><select name="clientId" defaultValue="" className={inputClass}><option value="">{contactOptionsStatus === 'loading'
+      ? (isSpanish ? 'Cargando contactos…' : 'Carregando contatos…')
+      : contactOptionsStatus === 'error'
+        ? (isSpanish ? 'No se cargaron los contactos. Podés usar el teléfono.' : 'Contatos indisponíveis. Você pode usar o telefone.')
+        : (isSpanish ? 'Seleccionar cliente' : 'Selecionar cliente')}</option>{leads.map((lead) => <option key={lead.id} value={lead.id}>{lead.name} · {lead.phone}</option>)}</select></Field><Field label={dialog.mode === 'edit' ? (isSpanish ? 'O vincular por teléfono (opcional)' : 'Ou vincular por telefone (opcional)') : (isSpanish ? 'Teléfono para cliente sin registro' : 'Telefone para cliente avulso')}><input name="clientPhone" placeholder="Ej.: 595 981 123456" className={inputClass} /></Field></div><Field label={isSpanish ? 'Nombre de la clienta (opcional)' : 'Nome do cliente (opcional)'}><input name="clientName" placeholder={isSpanish ? 'Usado para identificar el registro sin cuenta' : 'Usado para identificar o cadastro avulso'} className={inputClass} /></Field>{bookableProducts.length > 0 && <Field label={isSpanish ? 'Servicio del catálogo (opcional)' : 'Serviço do catálogo (opcional)'}><select value={selectedProductId} onChange={(event) => handleSelectProduct(event.target.value)} className={inputClass}><option value="">{isSpanish ? 'Personalizado (escribir abajo)' : 'Personalizado (digitar abaixo)'}</option>{bookableProducts.map((product) => <option key={product.id} value={product.id}>{product.name}{typeof product.priceAmount === 'number' ? ` — ${product.priceAmount}` : ''}</option>)}</select></Field>}<Field label={isSpanish ? 'Servicio' : 'Serviço'}><input name="service" required value={serviceText} onChange={(event) => setServiceText(event.target.value)} placeholder={isSpanish ? 'Ej.: Diseño de cejas' : 'Ex.: Design de sobrancelhas'} className={inputClass} /></Field><input type="hidden" name="durationMinutes" value={durationMinutes} /><div className="grid grid-cols-2 gap-4"><Field label={isSpanish ? 'Fecha' : 'Data'}><input name="date" type="date" required defaultValue={initialWallClock.slice(0, 10)} className={inputClass} /></Field><Field label={isSpanish ? 'Hora' : 'Hora'}><input name="time" type="time" required defaultValue={initialWallClock.slice(11, 16)} className={inputClass} /></Field></div><div className="grid grid-cols-2 gap-4"><Field label={`${isSpanish ? 'Valor del cobro' : 'Valor da cobrança'} (${currency})`}><input name="amount" type="number" min="0" step="0.01" value={amountText} onChange={(event) => setAmountText(event.target.value)} disabled={dialog.mode === 'edit'} placeholder="0" className={inputClass} /></Field><Field label={isSpanish ? 'Origen' : 'Origem'}><select name="source" defaultValue="unknown" className={inputClass}><option value="unknown">{isSpanish ? 'Sin origen identificado' : 'Sem origem identificada'}</option><option value="ads">Ads</option><option value="referral">{isSpanish ? 'Recomendación' : 'Indicação'}</option><option value="organic">{isSpanish ? 'Orgánico' : 'Orgânico'}</option></select></Field></div><button type="submit" disabled={submitting} className="w-full rounded-xl bg-emerald-400 py-3 text-xs font-black text-slate-950 transition-opacity disabled:opacity-50">{submitting ? (isSpanish ? 'Guardando...' : 'Salvando...') : dialog.mode === 'new' ? (isSpanish ? 'Crear agendamiento y cobro' : 'Criar agendamento e cobrança') : (isSpanish ? 'Guardar cambios' : 'Salvar alterações')}</button></form></DialogShell>;
 }
 
 function RecurringExpenseDialog({ currency, isSpanish, onClose, onSubmit, submitting }: { currency: string; isSpanish: boolean; onClose: () => void; onSubmit: (event: React.FormEvent<HTMLFormElement>) => void; submitting: boolean }) {

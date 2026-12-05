@@ -64,6 +64,36 @@ beforeEach(() => {
   initDb(supabase);
 });
 
+describe('scoped CRM reads for connected workflows', () => {
+  it('reads only the actual conversation pause state and isolates it by tenant', async () => {
+    supabase.__tables.conversations[0].ai_blocked_at = NOW;
+    supabase.__tables.conversations.push({ tenant_id: TENANT_B, phone: 'other', ai_blocked_at: NOW });
+    const query = (phone: string) => fetch(`${baseUrl}/api/crm/leads/${phone}/ai-pause`, { headers: { 'X-Tenant-Id': TENANT_B } });
+    expect(await (await query('595981111111')).json()).toEqual({ paused: true });
+    expect(await (await query('595982222222')).json()).toEqual({ paused: false });
+    expect((await query('595983333333')).status).toBe(404); // manual CRM lead without a conversation
+    expect((await query('other')).status).toBe(404);
+  });
+
+  it('looks up one follow-up state and does not honor another tenant header', async () => {
+    supabase.__tables.crm_lead_state.push({ id: 'crm-other', tenant_id: TENANT_B, phone: 'other', assigned_operator: 'Other', updated_at: NOW });
+    const found = await fetch(`${baseUrl}/api/crm/leads/595982222222`, { headers: { 'X-Tenant-Id': TENANT_B } });
+    expect(await found.json()).toEqual({ lead: { phone: '595982222222', assignedOperator: 'Ana', tasks: [], crmVersion: NOW } });
+    const absent = await fetch(`${baseUrl}/api/crm/leads/other`, { headers: { 'X-Tenant-Id': TENANT_B } });
+    expect(await absent.json()).toEqual({ lead: null });
+  });
+
+  it('returns distinct conversation and manual contacts, without notes or message history', async () => {
+    supabase.__tables.conversations.push({ tenant_id: TENANT_B, phone: 'other', name: 'Other company', updated_at: NOW });
+    const response = await fetch(`${baseUrl}/api/crm/contact-options`, { headers: { 'X-Tenant-Id': TENANT_B } });
+    expect(await response.json()).toEqual({ contacts: [
+      { phone: '595981111111', name: 'Clarice' },
+      { phone: '595982222222', name: 'Resquin' },
+      { phone: '595983333333', name: 'Cliente Manual' },
+    ] });
+  });
+});
+
 describe('GET /api/crm/leads', () => {
   it('conversa real sem estado de CRM aparece com estágio "novo" por padrão (sem gravar nada)', async () => {
     const res = await fetch(`${baseUrl}/api/crm/leads`);

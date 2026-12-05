@@ -9,6 +9,7 @@ import { randomUUID } from 'crypto';
 
 type Row = Record<string, any>;
 type Tables = Record<string, Row[]>;
+type FakeSelectOptions = { count?: 'exact' | 'planned' | 'estimated'; head?: boolean };
 
 /**
  * `ilike` real do Postgres: `%` é curinga (qualquer sequência, inclusive
@@ -28,6 +29,8 @@ class FakeQueryBuilder {
   private wantSelect = false;
   private maximumRows: number | null = null;
   private rowOffset = 0;
+  private orFilters: Array<Array<[string, string | boolean]>> = [];
+  private selectOptions?: FakeSelectOptions;
 
   constructor(
     private rows: Row[],
@@ -104,13 +107,26 @@ class FakeQueryBuilder {
     return this;
   }
 
-  select(_columns?: string) {
+  select(_columns?: string, options?: FakeSelectOptions) {
     this.wantSelect = true;
+    this.selectOptions = options;
+    return this;
+  }
+
+  or(expression: string) {
+    const predicates = expression.split(',').map((clause): [string, string | boolean] => {
+      const match = /^([a-z_]+)\.eq\.([a-z_]+)$/.exec(clause);
+      if (!match) throw new Error('unsupported OR predicate in this fake: ' + clause);
+      return [match[1], match[2] === 'true' ? true : match[2] === 'false' ? false : match[2]];
+    });
+    this.orFilters.push(predicates);
     return this;
   }
 
   private matches(row: Row): boolean {
-    return this.filters.every(([kind, column, value]) => {
+    return this.orFilters.every(predicates => predicates.some(([column, value]) =>
+      row[column] === value
+    )) && this.filters.every(([kind, column, value]) => {
       if (kind === 'notIs') return (row[column] ?? null) !== value;
       if (kind === 'is') return (row[column] ?? null) === value;
       if (kind === 'ilike') return matchesIlikePattern(String(row[column] ?? ''), String(value ?? ''));
@@ -123,7 +139,7 @@ class FakeQueryBuilder {
     });
   }
 
-  private run(): { data: Row[] | null; error: null } {
+  private run(): { data: Row[] | null; error: null; count?: number | null } {
     if (this.op === 'select') {
       const matching = this.rows.filter((row) => this.matches(row));
       matching.sort((a, b) => {
@@ -138,7 +154,13 @@ class FakeQueryBuilder {
         }
         return 0;
       });
-      return { data: this.maximumRows === null ? matching : matching.slice(this.rowOffset, this.rowOffset + this.maximumRows), error: null };
+      const count = this.selectOptions?.count ? matching.length : null;
+      if (this.selectOptions?.head) return { data: null, error: null, count };
+      return {
+        data: this.maximumRows === null ? matching : matching.slice(this.rowOffset, this.rowOffset + this.maximumRows),
+        error: null,
+        ...(this.selectOptions ? { count } : {}),
+      };
     }
     if (this.op === 'insert') {
       const payloads = Array.isArray(this.payload) ? this.payload : [this.payload];
@@ -224,7 +246,7 @@ export function createFakeSupabase(seed: Tables = {}) {
         ? buildConversationListSummaries(tables)
         : (tables[table] || (tables[table] = []));
       return {
-        select: (columns?: string) => new FakeQueryBuilder(rows, 'select').select(columns),
+        select: (columns?: string, options?: FakeSelectOptions) => new FakeQueryBuilder(rows, 'select').select(columns, options),
         insert: (payload: Row | Row[]) => new FakeQueryBuilder(rows, 'insert', payload),
         update: (payload: Row) => new FakeQueryBuilder(rows, 'update', payload),
         delete: () => new FakeQueryBuilder(rows, 'delete'),

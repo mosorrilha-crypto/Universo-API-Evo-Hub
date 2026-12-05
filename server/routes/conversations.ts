@@ -55,7 +55,7 @@ import { uploadKnowledgeBaseDocument, getKnowledgeBaseDocument, deleteKnowledgeB
 import { uploadKnowledgeBaseVideo, getKnowledgeBaseVideo, ALLOWED_VIDEO_MIME_TYPES, MAX_VIDEO_BYTES, MAX_VIDEO_INPUT_BYTES } from '../services/knowledgeBaseVideoStore';
 import { uploadKnowledgeBaseImage, getKnowledgeBaseImage, deleteKnowledgeBaseImage, resolveKnowledgeBaseImageBinary, isLegacyKnowledgeBaseImageRef, ALLOWED_IMAGE_MIME_TYPES, MAX_IMAGE_BYTES } from '../services/knowledgeBaseImageStore';
 import { transcodeToWhatsAppVideo } from '../services/videoTranscode';
-import { assignEscalation, listEscalations, getEscalation, resolveEscalation, deleteEscalation, permanentlyDeleteEscalation, restoreEscalation, submitOperatorReply, saveReplySuggestion, type ReplySuggestionStatus } from '../services/escalationStore';
+import { assignEscalation, listEscalations, countPendingEscalations, listEscalationsPage, type Escalation, getEscalation, resolveEscalation, deleteEscalation, permanentlyDeleteEscalation, restoreEscalation, submitOperatorReply, saveReplySuggestion, type ReplySuggestionStatus } from '../services/escalationStore';
 import { saveApprovedReplyExample } from '../services/approvedReplyExampleStore';
 import { listOperationEvents } from '../services/operationEventStore';
 import { archiveSystemIncident, listSystemIncidents, resolveSystemIncident, restoreSystemIncident, reviewSystemIncident } from '../services/systemIncidentStore';
@@ -801,7 +801,7 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
     skipEscalationId?: string
   ): Promise<void> {
     try {
-      const openOnes = (await listEscalations(tenantId)).filter(
+      const openOnes = (await listEscalations(tenantId, { phone })).filter(
         (e) => e.phone === phone && e.kind !== 'payment_proof' && !e.resolved && e.status !== 'archived' && e.id !== skipEscalationId
       );
       await Promise.all(openOnes.map((e) => resolveEscalation(tenantId, e.id, {
@@ -2705,16 +2705,12 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
   // (respostas que a IA não conseguiu gerar, bloqueios de envio, e qualquer
   // menção a pagamento/transferência, que nunca deve ser confirmada sozinha
   // pelo agente). Paraguai aparece primeiro (preferência de negócio atual).
-  router.get('/api/escalations', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {
-    const tenantId = tenantOf(req);
-    const escalations = await listEscalations(tenantId, { includeArchived: req.query.includeArchived === 'true' });
-    // The full-tenant view was truncated at 1,000 rows, which caused a
-    // whole conversation history fetch for every omitted escalation on each poll.
-    const isPending = (e: typeof escalations[number]) => !e.resolved && e.status !== 'archived';
+  async function withEscalationServiceWindows(tenantId: string, escalations: Escalation[]) {
+    const isPending = (e: Escalation) => !e.resolved && e.status !== 'archived';
     const pendingPhones = escalations.filter(isPending).map(e => e.phone);
     const lastLeadMessageAtByPhone = await listLastLeadMessageTimestamps(tenantId, pendingPhones);
     const now = Date.now();
-    const withWindow = escalations.map(e => {
+    return escalations.map(e => {
       if (!isPending(e)) return e;
       const lastLeadMessageAt = lastLeadMessageAtByPhone.get(e.phone);
       const expiresAtMs = lastLeadMessageAt ? Date.parse(lastLeadMessageAt) + 24 * 60 * 60 * 1000 : NaN;
@@ -2724,7 +2720,43 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
         serviceWindowExpiresAt: Number.isFinite(expiresAtMs) ? new Date(expiresAtMs).toISOString() : null,
       };
     });
-    res.json({ escalations: withWindow });
+  }
+
+  router.get('/api/escalations/summary', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {
+    res.json({ pending: await countPendingEscalations(tenantOf(req)) });
+  }));
+
+  router.get('/api/escalations/page', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const tenantId = tenantOf(req);
+    const { phone, filter = 'pending', age = 'all', offset = '0', pageSize = '30' } = req.query;
+    if ((phone !== undefined && (typeof phone !== 'string' || !phone.trim() || phone.length > 100))
+      || (filter !== 'pending' && filter !== 'resolved' && filter !== 'archived' && !(filter === 'all' && phone))
+      || (age !== 'all' && age !== 'recent' && age !== 'old')
+      || typeof offset !== 'string' || !/^\d+$/.test(offset) || Number(offset) > 1_000_000
+      || typeof pageSize !== 'string' || !/^\d+$/.test(pageSize) || Number(pageSize) < 1 || Number(pageSize) > 60) {
+      return res.status(400).json({ error: 'Filtros de escalonamento inválidos.' });
+    }
+    const now = Date.now();
+    const page = await listEscalationsPage(tenantId, {
+      status: filter, age, offset: Number(offset), pageSize: Number(pageSize), phone: typeof phone === "string" ? phone : undefined, now,
+    });
+    // The contact banner/history and the CRM preview do not use the service
+    // window. It remains present for all actionable cards in the human queue.
+    const includeWindows = !phone && req.query.preview !== 'true';
+    const [escalations, overdue] = await Promise.all([
+      includeWindows ? withEscalationServiceWindows(tenantId, page.escalations) : page.escalations,
+      includeWindows && filter === 'pending'
+        ? countPendingEscalations(tenantId, new Date(now).toISOString())
+        : Promise.resolve(null),
+    ]);
+    return res.json({ ...page, escalations, overdue });
+  }));
+
+  // Compatibility for older clients; the current UI never polls this listing.
+  router.get('/api/escalations', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const tenantId = tenantOf(req);
+    const escalations = await listEscalations(tenantId, { includeArchived: req.query.includeArchived === 'true' });
+    res.json({ escalations: await withEscalationServiceWindows(tenantId, escalations) });
   }));
 
   router.get('/api/operation-events', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {

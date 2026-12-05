@@ -22,6 +22,7 @@ export const inputClass = 'w-full rounded-xl border border-slate-700 bg-slate-95
 interface TransactionDialogProps {
   kind: 'income' | 'expense';
   leads: LeadInfo[];
+  contactOptionsStatus?: 'loading' | 'ready' | 'error';
   currency: string;
   isSpanish: boolean;
   onClose: () => void;
@@ -42,7 +43,7 @@ interface TransactionDialogProps {
   onRegisterAppointment?: () => void;
 }
 
-export function TransactionDialog({ kind, leads, currency, isSpanish, onClose, onSubmit, submitting, initialValues, lockedLead, linkableAppointment, onRegisterAppointment }: TransactionDialogProps) {
+export function TransactionDialog({ kind, leads, contactOptionsStatus, currency, isSpanish, onClose, onSubmit, submitting, initialValues, lockedLead, linkableAppointment, onRegisterAppointment }: TransactionDialogProps) {
   const isExpense = kind === 'expense';
   const paymentLabel = (method: PaymentMethod) => isSpanish ? ({ 'Transferência Bancária': 'Transferencia bancaria', 'Cartão de Crédito': 'Tarjeta de crédito', 'Boleto Bancário': 'Boleta bancaria', 'Link WhatsApp': 'Enlace de WhatsApp', PIX: 'PIX' }[method] || method) : method;
   return <DialogShell title={isExpense ? (isSpanish ? 'Registrar gasto' : 'Registrar despesa') : (isSpanish ? 'Registrar ingreso adicional' : 'Registrar receita avulsa')} description={isExpense ? (isSpanish ? 'Registrá una salida operativa que no provino de un agendamiento.' : 'Controle uma saída operacional que não veio de um agendamento.') : (isSpanish ? 'Registrá un ingreso externo sin duplicar los cobros de la agenda.' : 'Registre uma receita externa sem duplicar cobranças da agenda.')} onClose={onClose}>
@@ -55,7 +56,11 @@ export function TransactionDialog({ kind, leads, currency, isSpanish, onClose, o
         ) : (
           <Field label={isSpanish ? 'Cliente del CRM' : 'Cliente do CRM'}>
             <select name="clientId" defaultValue="" className={inputClass}>
-              <option value="">{isSpanish ? 'Cliente sin registro' : 'Cliente sem cadastro'}</option>
+              <option value="">{contactOptionsStatus === 'loading'
+                ? (isSpanish ? 'Cargando contactos…' : 'Carregando contatos…')
+                : contactOptionsStatus === 'error'
+                  ? (isSpanish ? 'Contactos no disponibles' : 'Contatos indisponíveis')
+                  : (isSpanish ? 'Cliente sin registro' : 'Cliente sem cadastro')}</option>
               {leads.map((lead) => <option key={lead.id} value={lead.id}>{lead.name} · {lead.phone}</option>)}
             </select>
           </Field>

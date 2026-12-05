@@ -17,10 +17,10 @@ export const ManualFollowUp: React.FC<{ phone: string }> = ({ phone }) => {
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
   const readLead = async (): Promise<Lead> => {
-    const response = await apiFetch('/api/crm/leads');
+    const response = await apiFetch(`/api/crm/leads/${encodeURIComponent(phone)}`);
     if (!response.ok) throw new Error('Não foi possível carregar o acompanhamento.');
     const data = await response.json();
-    return data.leads.find((item: Lead) => item.phone === phone) || { phone, tasks: [] };
+    return data.lead || { phone, tasks: [] };
   };
   useEffect(() => {
     let active = true;

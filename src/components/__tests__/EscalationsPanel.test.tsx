@@ -80,3 +80,37 @@ describe('EscalationsPanel — valor efetivamente recebido', () => {
     await waitFor(() => expect(onResolvePayment).toHaveBeenCalledExactlyOnceWith('esc-1', '595983612867', 'verified', undefined, 50000, 550000));
   });
 });
+
+describe('EscalationsPanel — fila paginada sob demanda', () => {
+  it('abre primeiro apenas pendências, navega entre páginas e consulta arquivos sob demanda', async () => {
+    const previousFetch = globalThis.fetch;
+    const requests: Array<Record<string, string>> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const params = Object.fromEntries(new URL(String(input), 'https://universo.example').searchParams);
+      requests.push(params);
+      const archived = params.filter === 'archived';
+      const first = params.offset === '0';
+      return new Response(JSON.stringify({
+        escalations: [makeEscalation({ status: archived ? 'archived' : 'open', reason: archived ? 'Cartão arquivado' : first ? 'Primeiro cartão' : 'Segundo cartão' })],
+        total: archived ? 1 : 31,
+        overdue: archived ? null : 4,
+        nextOffset: !archived && first ? 30 : null,
+      }));
+    });
+    try {
+      render(<EscalationsPanel serverScope={{ tenantId: 'tenant-demo', pending: 31, revision: 0 }} onResolve={() => {}} onDelete={() => {}} />);
+      await screen.findByText('Primeiro cartão');
+      expect(requests).toEqual([{ filter: 'pending', age: 'all', offset: '0', pageSize: '30' }]);
+      expect(screen.getByText('4 com SLA vencido')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Próxima' }));
+      await screen.findByText('Segundo cartão');
+      expect(requests[1]).toMatchObject({ filter: 'pending', offset: '30' });
+      fireEvent.click(screen.getByRole('button', { name: 'Arquivados' }));
+      await screen.findByText('Cartão arquivado');
+      expect(requests[2]).toMatchObject({ filter: 'archived', offset: '0' });
+      expect(screen.queryByText('Segundo cartão')).toBeNull();
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+});

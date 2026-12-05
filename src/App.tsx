@@ -13,6 +13,7 @@ import {
   EscalationInfo,
   SystemIncidentInfo
 } from './types';
+import { useEscalationPage } from './hooks/useEscalationPage';
 import { stripLegacyImageBase64FromProduct } from './lib/knowledgeBaseImageCache';
 import { Header } from './components/Header';
 import { WhatsAppLeadsSim } from './components/WhatsAppLeadsSim';
@@ -61,6 +62,7 @@ import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { setUnauthorizedHandler, apiFetch, setTenantOverride } from './lib/apiClient';
 import { ACTIVE_TAB_STORAGE_KEY, parseStoredActiveTab } from './lib/activeTab';
 import type { FinanceDataStatus } from './components/financial/FinanceDashboard';
+import { useCrmLeadSnapshot } from './hooks/useCrmLeadSnapshot';
 import { startVisiblePolling } from './lib/visiblePolling';
 import { hasRoleAtLeast } from './lib/roles';
 import {
@@ -117,17 +119,6 @@ const ACTIVE_TENANT_OVERRIDE_KEY = 'saas_active_tenant_override';
 // dando a sensação de bases "se misturando". Uma chave por tenant elimina a
 // colisão.
 const kbCacheKey = (tenantId: string) => `saas_agent_kb_${tenantId}`;
-
-// Bug real relatado (18/08/2026): o cache de leads do CRM (`saas_crm_leads`)
-// também usava uma chave única global — e pior, o efeito que busca leads
-// reais (fetchCrmLeads, abaixo) nunca removia do estado um lead que não veio
-// mais na resposta atual (só ADICIONA/ATUALIZA por id), diferente do
-// equivalente em WhatsAppLeadsSim.tsx (fetchRealConversations), que já poda
-// corretamente. Resultado: trocar de tenant no seletor acumulava leads reais
-// de todos os tenants já vistos no navegador, gravados na mesma chave global
-// que WhatsAppLeadsSim.tsx também lê ao montar — contato de um tenant
-// aparecia na lista de outro. Chave por tenant + poda corrigem os dois lados.
-const leadsCacheKey = (tenantId: string) => `saas_crm_leads_${tenantId}`;
 
 export const App: React.FC = () => {
   // Navigation & View State
@@ -524,17 +515,8 @@ export const App: React.FC = () => {
   // todo render não tem custo real.
   setTenantOverride(currentUser?.role === 'saas_admin' ? activeTenant.id : null);
 
-  // CRM Leads — bug real em produção (12/08/2026): sempre que o cache local
-  // estava vazio (navegador novo, aba anônima, ou depois de limpar dados do
-  // site pra corrigir outro bug), essa tela caía pro conjunto inteiro de
-  // leads fictícios de demonstração em vez de começar vazia — e como o merge
-  // com os leads reais (GET /api/crm/leads, abaixo) só ADICIONA por id, nunca
-  // remove, os fictícios ficavam "grudados" na lista pra sempre, misturados
-  // com clientes reais. Começa vazia agora.
-  const [leads, setLeads] = useState<LeadInfo[]>(() => {
-    const saved = localStorage.getItem(leadsCacheKey(activeTenant.id));
-    return saved ? JSON.parse(saved) : [];
-  });
+  const crmScopedUser = currentUser?.role === 'saas_admin' && !isSaasSessionConfirmed ? null : currentUser;
+  const { leadScope, leads, setLeads, clearLeads } = useCrmLeadSnapshot(crmScopedUser, activeTenant.id);
 
   // Financial Transactions — achado real de auditoria (TASK-0249/TASK-0274,
   // mesmo padrão do CodeQL "Clear text storage of sensitive information" já
@@ -723,7 +705,16 @@ export const App: React.FC = () => {
   // Escalonamentos (issue #82, item 2) — backend GET/POST resolve/DELETE
   // /api/escalations já existia, sem nenhuma UI (achado real em produção: 17
   // escalonamentos acumulados no tenant real, 0 resolvidos, ninguém via).
-  const [escalations, setEscalations] = useState<EscalationInfo[]>([]);
+  const [escalationSummary, setEscalationSummary] = useState<{ tenantId: string; pending: number }>();
+  const [escalationRevision, setEscalationRevision] = useState(0);
+  const refreshEscalations = () => setEscalationRevision((value) => value + 1);
+  const escalationsPendingCount = escalationSummary?.tenantId === activeTenant.id ? escalationSummary.pending : 0;
+  const crmEscalationPreview = useEscalationPage(
+    activeTenant.id,
+    activeTab === 'crm' && canSeeCrm ? 'filter=pending&pageSize=30&preview=true' : null,
+    escalationRevision,
+    30000,
+  );
   const [systemIncidents, setSystemIncidents] = useState<SystemIncidentInfo[]>([]);
   const [systemLogsLoading, setSystemLogsLoading] = useState(false);
 
@@ -810,11 +801,11 @@ export const App: React.FC = () => {
         localStorage.removeItem(key);
       }
     }
-    setLeads([]);
+    clearLeads();
     setTransactions([]);
     setKnowledgeBase(emptyKnowledgeBase);
     setSavedTranscripts([]);
-    setEscalations([]);
+    setEscalationSummary(undefined);
   };
 
   // Se o servidor rejeitar explicitamente o token da sessão (403 — token
@@ -838,18 +829,7 @@ export const App: React.FC = () => {
   }, [tenants]);
 
   useEffect(() => {
-    safeSetLocalStorage(leadsCacheKey(activeTenant.id), JSON.stringify(leads));
-  }, [leads, activeTenant.id]);
-
-  // Troca de tenant: carrega o cache do tenant novo (ou começa vazio) na
-  // hora, em vez de deixar os leads/transações do tenant anterior visíveis
-  // até o próximo tick do polling (até 8s) — mesmo raciocínio do fix de base
-  // de conhecimento acima.
-  useEffect(() => {
-    const cachedLeads = localStorage.getItem(leadsCacheKey(activeTenant.id));
-    setLeads(cachedLeads ? JSON.parse(cachedLeads) : []);
     setTransactions([]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTenant.id]);
 
   // Purga ativa, uma vez por montagem (mesmo padrão de WhatsAppLeadsSim.tsx,
@@ -995,18 +975,16 @@ export const App: React.FC = () => {
       .catch(() => {});
   }, [currentUser?.id, activeTenant.id]);
 
-  // [CRM] Achado real em produção: OperatorCRM.tsx era 100% mock/localStorage
-  // — leads reais que já chegam via WhatsApp nunca apareciam no CRM a menos
-  // que alguém cadastrasse cada um manualmente. Busca GET /api/crm/leads
-  // (combina conversas reais + estado de CRM já persistido, ver
-  // server/routes/crm.ts) e mescla no state local sem NUNCA sobrescrever
-  // leads de exemplo locais (mesmo padrão de merge por id já usado em
-  // WhatsAppLeadsSim.tsx pra conversas reais).
+  const [crmRefresh, setCrmRefresh] = useState(0);
+  // The whole lead dataset is needed only by CRM and campaign reports.
+  // No timer: WhatsApp, Agenda and Financeiro do not consume this snapshot.
+  const crmDirectoryInUse = (activeTab === 'crm' && canSeeCrm) || (activeTab === 'attribution' && canSeeGrowth);
   useEffect(() => {
+    if (!leadScope || !crmDirectoryInUse) return;
     let cancelled = false;
     const fetchCrmLeads = () => {
       return apiFetch('/api/crm/leads')
-        .then((r) => (r.ok ? r.json() : null))
+        .then((r) => { if (!r.ok) throw new Error('CRM indisponível.'); return r.json(); })
         .then((data) => {
           if (!data?.leads || cancelled) return;
           // Poda leads reais que não vêm mais nesta resposta (ex: sobraram
@@ -1043,12 +1021,11 @@ export const App: React.FC = () => {
             return Array.from(byId.values());
           });
         })
-        .catch(() => {});
+        .catch(() => { if (!cancelled) showToast('Não foi possível atualizar os contatos.'); });
     };
-    const stop = startVisiblePolling(fetchCrmLeads, 8000);
-    return () => { cancelled = true; stop(); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTenant.id]);
+    void fetchCrmLeads();
+    return () => { cancelled = true; };
+  }, [leadScope?.tenantId, leadScope?.userId, crmDirectoryInUse, crmRefresh]);
 
   // The same tenant-scoped snapshot feeds Financeiro and the contact profile.
   const financeInUse = activeTab === 'financial' || activeTab === 'whatsapp';
@@ -1094,20 +1071,21 @@ export const App: React.FC = () => {
   }, [activeTenant.id]);
 
   useEffect(() => {
+    if (!currentUser || !canSeeConversations) return;
     let cancelled = false;
-    const fetchEscalations = () => {
-      return apiFetch('/api/escalations?includeArchived=true')
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (!data?.escalations || cancelled) return;
-          setEscalations(data.escalations);
-        })
-        .catch(() => {});
-    };
-    const stop = startVisiblePolling(fetchEscalations, 8000);
+    const tenantId = activeTenant.id;
+    const stop = startVisiblePolling(async () => {
+      const res = await apiFetch('/api/escalations/summary');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!cancelled && Number.isInteger(data.pending) && data.pending >= 0) {
+        setEscalationSummary({ tenantId, pending: data.pending });
+      }
+    }, 8000);
     return () => { cancelled = true; stop(); };
+    // Invalidate after a successful queue action instead of waiting for the timer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTenant.id]);
+  }, [activeTenant.id, canSeeConversations, currentUser?.id, escalationRevision]);
 
   useEffect(() => {
     if (currentUser) {
@@ -1162,9 +1140,11 @@ export const App: React.FC = () => {
 
   const handleDeleteLead = async (leadId: string) => {
     const lead = leads.find((l) => l.id === leadId);
-    if (lead?.isReal) {
+    // Atendimento can remove a real contact without loading the whole CRM.
+    const phone = lead?.isReal ? lead.phone : leadId.startsWith('real-') ? leadId.slice(5) : null;
+    if (phone) {
       try {
-        const res = await apiFetch(`/api/crm/leads/${encodeURIComponent(lead.phone)}`, { method: 'DELETE' });
+        const res = await apiFetch(`/api/crm/leads/${encodeURIComponent(phone)}`, { method: 'DELETE' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
       } catch (err) {
         console.error('Falha ao remover CRM no servidor:', err);
@@ -1180,8 +1160,7 @@ export const App: React.FC = () => {
     try {
       const res = await apiFetch(`/api/escalations/${encodeURIComponent(id)}/resolve`, { method: 'POST' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      setEscalations((prev) => prev.map((e) => (e.id === id ? data.escalation : e)));
+      refreshEscalations();
     } catch (err) {
       console.error('Falha ao marcar escalonamento como resolvido:', err);
       showToast('Não foi possível marcar como resolvido. Tente de novo.');
@@ -1193,7 +1172,7 @@ export const App: React.FC = () => {
       const res = await apiFetch(`/api/escalations/${encodeURIComponent(id)}/assign`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      setEscalations((prev) => prev.map((e) => (e.id === id ? data.escalation : e)));
+      refreshEscalations();
       showToast('Você assumiu este escalonamento.');
     } catch (err) {
       console.error('Falha ao assumir escalonamento:', err);
@@ -1213,7 +1192,7 @@ export const App: React.FC = () => {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      setEscalations((prev) => prev.map((e) => (e.id === id ? data.escalation : e)));
+      refreshEscalations();
       if (data.outcome?.sent && data.outcome.viaTemplate) {
         showToast('Fora da janela de 24h — mandamos um convite pro cliente responder. A IA usa sua orientação assim que ele voltar a escrever.');
       } else if (data.outcome?.sent) {
@@ -1236,7 +1215,7 @@ export const App: React.FC = () => {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-      setEscalations((prev) => prev.map((e) => (e.id === id ? data.escalation : e)));
+      refreshEscalations();
       showToast('Sugestão segura gerada. Revise antes de copiar; nada foi enviado.');
       return data.escalation as EscalationInfo;
     } catch (err: any) {
@@ -1259,7 +1238,7 @@ export const App: React.FC = () => {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-      setEscalations((prev) => prev.map((e) => (e.id === id ? data.escalation : e)));
+      refreshEscalations();
       if (status === 'edited') showToast('Edição da sugestão salva para auditoria.');
       if (status === 'copied') showToast('Resposta copiada. Revise novamente antes de qualquer envio.');
       if (status === 'discarded') showToast('Sugestão descartada; o bloqueio continua registrado.');
@@ -1285,7 +1264,7 @@ export const App: React.FC = () => {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       if (data.escalation) {
-        setEscalations((prev) => prev.map((e) => (e.id === id ? data.escalation : e)));
+        refreshEscalations();
       }
       if (data.outcome?.sent && data.outcome.viaTemplate) {
         showToast('Pagamento rejeitado — fora da janela de 24h, mandamos um convite pro cliente responder antes de explicar o motivo.');
@@ -1317,9 +1296,7 @@ export const App: React.FC = () => {
     try {
       const res = await apiFetch(`/api/escalations/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      // Arquiva sem apagar (deleteEscalation no backend) — fica visível na
-      // aba Arquivados em vez de sumir da lista local até o próximo poll.
-      setEscalations((prev) => prev.map((e) => (e.id === id ? { ...e, status: 'archived' } : e)));
+      refreshEscalations();
     } catch (err) {
       console.error('Falha ao remover escalonamento:', err);
       showToast('Não foi possível remover esse escalonamento. Tente de novo.');
@@ -1337,7 +1314,7 @@ export const App: React.FC = () => {
     try {
       const res = await apiFetch(`/api/escalations/${encodeURIComponent(id)}/permanent`, { method: 'DELETE' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setEscalations((prev) => prev.filter((e) => e.id !== id));
+      refreshEscalations();
       showToast('Escalonamento excluído definitivamente.');
     } catch (err) {
       console.error('Falha ao excluir escalonamento definitivamente:', err);
@@ -1350,7 +1327,7 @@ export const App: React.FC = () => {
       const res = await apiFetch(`/api/escalations/${encodeURIComponent(id)}/restore`, { method: 'POST' });
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-      setEscalations((prev) => prev.map((e) => (e.id === id ? data.escalation : e)));
+      refreshEscalations();
       showToast('Escalonamento restaurado para a fila.');
     } catch (err) {
       console.error('Falha ao restaurar escalonamento:', err);
@@ -1383,7 +1360,7 @@ export const App: React.FC = () => {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-      setEscalations((prev) => prev.map((e) => (e.id === id ? data.escalation : e)));
+      refreshEscalations();
       showToast('Resposta aprovada enviada e caso resolvido. O exemplo já vale para conversas parecidas.');
       return true;
     } catch (err: any) {
@@ -1617,7 +1594,7 @@ export const App: React.FC = () => {
         onSelectTenant={handleSelectTenant}
                 capabilities={tenantCapabilities}
         canAccessSaasAdmin={canSeeSaasMaster}
-        escalationsPendingCount={escalations.filter((e) => !e.resolved && e.status !== 'archived').length}
+        escalationsPendingCount={escalationsPendingCount}
         onOpenChangePasswordModal={() => setIsChangePasswordModalOpen(true)}
         onToast={showToast}
       />
@@ -1642,7 +1619,7 @@ export const App: React.FC = () => {
           onGoToEscalations={() => handleSetActiveTab('escalations')}
           onGoToAgenda={canSeeAgenda ? () => handleSetActiveTab('agenda') : undefined}
           onGoToTools={() => { handleSetActiveTab('whatsapp'); setPendingConversasAction('openTools'); }}
-          escalationsPendingCount={escalations.filter((e) => !e.resolved && e.status !== 'archived').length}
+          escalationsPendingCount={escalationsPendingCount}
         />
       )}
 
@@ -1816,16 +1793,9 @@ export const App: React.FC = () => {
               showToast(`Lead ${newLead.name} cadastrado no CRM`);
             }}
             onDeleteLead={handleDeleteLead}
-            escalationsPendingCount={escalations.filter((e) => !e.resolved && e.status !== 'archived').length}
-            // TASK-0187 (pedido direto, 01/09/2026): antes só o número
-            // agregado chegava aqui — o alerta de escalonamento específico
-            // de UMA conversa aberta só existia como um evento SSE
-            // transitório (aiReplyStatusByPhone, some sozinho em 9s, real
-            // incidente relatado: "não consigo perceber" quando o revisor
-            // trava a resposta ou vira escalonamento). Agora a lista real
-            // (persistida) desce inteira, pra WhatsAppLeadsSim conseguir
-            // achar e manter visível o escalonamento aberto do lead atual.
-            escalations={escalations}
+            escalationsPendingCount={escalationsPendingCount}
+            escalationLookupEnabled={activeTab === 'whatsapp'}
+            escalationRevision={escalationRevision}
             onGoToEscalations={() => handleSetActiveTab('escalations')}
             onGoToAgenda={canSeeAgenda ? () => handleSetActiveTab('agenda') : undefined}
             onGoToCrm={canSeeCrm ? () => handleSetActiveTab('crm') : undefined}
@@ -1863,7 +1833,9 @@ export const App: React.FC = () => {
           <OperationsModuleFrame title="CRM e Vendas" eyebrow="Relacionamento comercial" description="Acompanhe oportunidades, clientes e próximas ações em uma visão conectada ao atendimento." accent="blue" compact>
           <Suspense fallback={<TabLoadingFallback />}>
             <CrmWorkspace
+              key={activeTenant.id}
               leads={leads}
+              onRefresh={() => setCrmRefresh(value => value + 1)}
               onUpdateLead={handleUpdateLead}
               onDeleteLead={handleDeleteLead}
               onClearAllLeads={() => {
@@ -1872,7 +1844,7 @@ export const App: React.FC = () => {
               }}
               currentUser={currentUser || GUEST_USER}
               onNavigateToFinancial={handleNavigateToFinancial}
-              escalations={escalations}
+              escalations={crmEscalationPreview?.page?.escalations}
               transactions={tenantTransactions}
               onGoToEscalations={() => handleSetActiveTab('escalations')}
             />
@@ -1890,6 +1862,7 @@ export const App: React.FC = () => {
           >
           <Suspense fallback={<TabLoadingFallback />}>
             <AgendaWorkspace
+              key={activeTenant.id}
               transactions={tenantTransactions}
               onAddTransaction={handleAddTransaction}
               onUpdateTransactionStatus={handleUpdateTransactionStatus}
@@ -2075,7 +2048,8 @@ export const App: React.FC = () => {
           <OperationsModuleFrame title="Escalonamentos" eyebrow="Decisões humanas" description="Resolva pendências e retome a conversa no ponto exato em que a operação precisa de você." accent="green" compact hideHeader>
           <Suspense fallback={<TabLoadingFallback />}>
           <EscalationsPanel
-            escalations={escalations}
+            key={activeTenant.id}
+            serverScope={{ tenantId: activeTenant.id, revision: escalationRevision, pending: escalationsPendingCount }}
             onResolve={handleResolveEscalation}
             onDelete={handleDeleteEscalation}
             onAssignSelf={handleAssignEscalationToSelf}
