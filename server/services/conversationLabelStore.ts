@@ -146,13 +146,11 @@ export async function listAllTenantLabelsWithUsage(tenantId: string): Promise<{ 
 }
 
 /** Etiquetas de todas as conversas de um tenant, agrupadas por conversation_id — evita N+1 query em listConversations. */
-export async function listLabelsByConversationId(tenantId: string): Promise<Map<string, string[]>> {
-  const db = getDb();
-  const { data, error } = await db
-    .from('conversation_labels')
-    .select('conversation_id, label')
-    .eq('tenant_id', tenantId)
-    .order('created_at', { ascending: true });
+export async function listLabelsByConversationId(tenantId: string, ids?: string[]): Promise<Map<string, string[]>> {
+  if (ids?.length === 0) return new Map();
+  let query = getDb().from('conversation_labels').select('conversation_id, label').eq('tenant_id', tenantId);
+  if (ids) query = query.in('conversation_id', ids);
+  const { data, error } = await query.order('created_at', { ascending: true });
   if (error) throw error;
   const map = new Map<string, string[]>();
   for (const row of (data || []) as { conversation_id: string; label: string }[]) {

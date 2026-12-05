@@ -4,6 +4,7 @@ import { Router, type RequestHandler, type Response } from 'express';
 import crypto from 'crypto';
 import {
   listConversations,
+  listConversationPage,
   listLastLeadMessageTimestamps,
   getConversation,
   getConversationMessagesPage,
@@ -473,6 +474,29 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
 
   router.get('/api/conversations', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {
     const includeArchived = req.query.archived === 'true';
+    if (req.query.pageSize !== undefined) {
+      const { pageSize, offset: rawOffset, scope: rawScope, q, filter, phone } = req.query;
+      const limit = Number(pageSize);
+      const offset = rawOffset === undefined ? 0 : Number(rawOffset);
+      const scope = rawScope ?? 'active';
+      if (typeof pageSize !== 'string' || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+          (rawOffset !== undefined && typeof rawOffset !== 'string') ||
+          !Number.isSafeInteger(offset) || offset < 0 ||
+          (scope !== 'active' && scope !== 'archived' && scope !== 'all') ||
+          (q !== undefined && (typeof q !== 'string' || q.length > 80)) ||
+          (phone !== undefined && (typeof phone !== 'string' || phone.length > 80)) ||
+          (filter !== undefined && filter !== 'unread' && filter !== 'window_open' && filter !== 'window_closed')) {
+        return res.status(400).json({ error: 'Parâmetros inválidos para a lista de conversas.' });
+      }
+      return res.json(await listConversationPage(tenantOf(req), {
+        limit,
+        offset,
+        scope,
+        filter: filter === 'unread' || filter === 'window_open' || filter === 'window_closed' ? filter : undefined,
+        search: typeof q === 'string' ? q.trim() : undefined,
+        phone: typeof phone === 'string' ? phone : undefined,
+      }));
+    }
     res.json({ conversations: await listConversations(tenantOf(req), { includeArchived }) });
   }));
 
