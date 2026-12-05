@@ -1,3 +1,4 @@
+import { notifyNewConversationNeedingHuman } from '../services/newConversationPush';
 import { isExplicitReceptionAppointment } from '../services/receptionIntent';
 import { getReceptionGuards, getReceptionHistoryBefore, getReceptionMessageAnchor, usesReceptionHistory } from '../services/receptionHistory';
 import { mayHaveDelivered } from '../services/sendBubbles';
@@ -101,13 +102,29 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
       : isInstagram
       ? { provider: 'instagram' as const, instagramAccountId: resolvedTenant.instagramAccountId, accessToken: resolvedTenant.instagramAccessToken }
       : { provider: 'meta' as const, phoneNumberId, accessToken: token };
-    if (!getAi) return;
+    const notifyHumanIfNew = async () => {
+      // The Evolution text path stores the original buffer IDs. Payment and
+      // safety escalations have their own alerts; no second push for those.
+      if (!isEvolution || isPaymentRelated(text) || looksLikeHarassment(text)) return;
+      await notifyNewConversationNeedingHuman({
+        tenantId, phone, text, firstMessageId: firstMessageId || (historyExclude === 1 ? messageId : undefined),
+      });
+    };
+    if (!getAi) {
+      // No provider is configured at this router: the pilot can still alert
+      // the operator, without introducing any AI work for any tenant.
+      void notifyHumanIfNew();
+      return;
+    }
     // runExclusive garante que, se a mensagem anterior desse número ainda
     // estiver gerando resposta, esta espera a vez — sem isso, uma chamada
     // lenta ao Gemini pode terminar DEPOIS de uma mais rápida disparada por
     // uma mensagem seguinte, respondendo fora de ordem (bug real observado).
     runExclusive(tenantId, phone, async () => {
-      if (await isAgentPaused(tenantId)) return;
+      if (await isAgentPaused(tenantId)) {
+        await notifyHumanIfNew();
+        return;
+      }
       // Exclui as mensagens que acabaram de ser agrupadas pelo buffer (já
       // registradas individualmente antes do flush) — o resto é histórico real.
       const reception = isEvolution && usesReceptionHistory(tenantId) ? await getReceptionGuards(tenantId, phone) : null;
@@ -134,7 +151,10 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
       // público-alvo continuava recebendo resposta automática igual a
       // qualquer outro. Bloqueio é só desse número, não do tenant inteiro
       // (isAgentPaused acima continua valendo pra todos).
-      if (conversation?.aiBlockedAt) return;
+      if (conversation?.aiBlockedAt) {
+        await notifyHumanIfNew();
+        return;
+      }
       // Achado real (pedido do dono do produto, 30/08/2026): quando o
       // operador está respondendo manualmente AO VIVO (contato pessoal que
       // às vezes também é cliente, mesma pessoa numa conversa mista de
@@ -342,6 +362,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
           await logEscalation(tenantId, phone, contactName, 'IA não conseguiu gerar resposta automática (falhou mesmo com retry)', text, 'general', { sourceKey: generationFailureEscalationSourceKey(phone) });
           emitAiReplyStatus(tenantId, phone, 'escalated');
           emitAiReplyStatus(tenantId, phone, 'awaiting_human');
+          await notifyHumanIfNew();
           return;
         }
 
@@ -639,6 +660,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
         if (err instanceof AutoReplyInterruptedError) {
           emitAiReplyStatus(tenantId, phone, 'skipped_operator_active');
           if (messageId) await updateAgentTurnTraceOutcome({ tenantId, messageId, finalSendStatus: 'interrupted' });
+          if (!err.sentBubbles && (err.reason === 'paused' || err.reason === 'blocked')) await notifyHumanIfNew();
           return;
         }
         emitAiReplyStatus(tenantId, phone, 'delivery_failed');

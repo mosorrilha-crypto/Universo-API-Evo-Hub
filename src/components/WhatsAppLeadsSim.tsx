@@ -1,5 +1,6 @@
 import type { FinanceDataStatus } from './financial/FinanceDashboard';
 import { financeContactKey } from '../lib/financeDashboard';
+import { AtendimentoToday } from './chat/AtendimentoToday';
 import { AiReadinessBadge } from './chat/AiReadinessBadge';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { LeadInfo, TranscriptionResult, SavedTranscriptItem, ChatMessage, FullConversationAnalysis, AgentKnowledgeBase, Tenant, type ActiveTab, type ContactAgentContext, type ContactJourneyEvent, type EscalationInfo, type FinancialTransaction, type PaymentMethod, type PaymentStatus } from '../types';
@@ -173,6 +174,7 @@ interface WhatsAppLeadsSimProps {
   /** Troca a aba ativa do app pra "Escalonamentos" — pedido real do operador: ter um atalho aqui, sem precisar navegar pela barra de abas do topo. */
   onGoToEscalations?: () => void;
   /** Telefone de um lead pra abrir a conversa dele automaticamente — usado pelo botão "Voltar pra conversa" no card de Escalonamento (App.tsx troca a aba pra "whatsapp" e passa o telefone aqui). */
+  onOpenTodayConversation?: (phone: string) => void;
   openLeadPhone?: string;
   /** Muda a cada clique em "Voltar pra conversa", mesmo pro mesmo telefone — garante que clicar de novo no mesmo lead depois de já ter navegado manualmente reabra a conversa mesmo assim. */
   openLeadRequestId?: number;
@@ -456,6 +458,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   closeThreadSignal,
   pendingConversasAction,
   onPendingConversasActionHandled,
+  onOpenTodayConversation,
   openLeadPhone,
   openLeadRequestId,
   financialModuleEnabled,
@@ -1444,6 +1447,9 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   // usadas uma vez e esquecidas, não no dia a dia — ficam atrás deste
   // menu; só o que o operador mexe com frequência (status do agente,
   // escalonamentos, novo lead) continua sempre visível.
+  const [atendimentoTodayEnabled, setAtendimentoTodayEnabled] = useState(false);
+  const [atendimentoTodayOpen, setAtendimentoTodayOpen] = useState(false);
+  const showingToday = atendimentoTodayEnabled && atendimentoTodayOpen;
   const [isToolbarSettingsOpen, setIsToolbarSettingsOpen] = useState(false);
 
   // TASK-0336 (achado real, print anotado): os overlays que reservam espaço
@@ -1902,6 +1908,8 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
     // mostrar a lista do tenant anterior.
     setLeads([]);
 
+    setAtendimentoTodayEnabled(false);
+    setAtendimentoTodayOpen(false);
     setActiveListPage(emptyListPage());
     setArchivedListPage(emptyListPage());
     setListLoading(false);
@@ -1948,6 +1956,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
         if (!response.ok || !valid()) return;
         const data = await response.json();
         if (!valid()) return;
+        if (scope === 'active' && offset === 0) setAtendimentoTodayEnabled(data.todayEnabled === true);
         const realConversations: { phone: string; name?: string; messages?: ChatMessage[]; lastMessageId?: string; lastMessageSender?: ChatMessage['sender']; updatedAt: string; geoRestriction?: { detectedAt: string; country: string; reason: string }; labels?: string[]; archivedAt?: string; pinnedAt?: string; muted?: boolean; manuallyUnread?: boolean; aiBlockedAt?: string; adHeadline?: string; adGreetingMatchedAt?: string; unreadCount: number; lastLeadMessageAt?: string; phoneNumberId?: string | null }[] = data.conversations || [];
         const ids = realConversations.map((conv) => 'real-' + conv.phone);
         const nextOffset: number | null = typeof data.nextOffset === 'number' ? data.nextOffset : null;
@@ -5093,7 +5102,22 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
               em vez de um overlay à parte — a barra inferior nunca muda de
               lugar/comportamento, porque nunca deixa de ser a mesma árvore
               de componente. */}
-          <div className={`flex-1 min-h-0 flex-col ${isToolbarSettingsOpen ? 'hidden lg:flex' : 'flex'}`}>
+          {atendimentoTodayEnabled && !showingToday && (
+            <button type="button" onClick={() => {
+              setIsToolbarSettingsOpen(false); setIsUpcomingEventsPanelOpen(false);
+              setAtendimentoTodayOpen(true);
+            }} className="flex items-center gap-2 border-b border-slate-800/60 px-3 py-2 text-left text-xs font-bold text-emerald-300 hover:bg-slate-800/50">
+              <Clock className="h-3.5 w-3.5" />
+              {isSpanish ? 'Hoy' : 'Hoje'}
+            </button>
+          )}
+          {showingToday && <AtendimentoToday isSpanish={isSpanish}
+            onClose={() => setAtendimentoTodayOpen(false)}
+            onOpenConversation={onOpenTodayConversation ? phone => { setAtendimentoTodayOpen(false); onOpenTodayConversation(phone); } : undefined}
+            onGoToAgenda={onGoToAgenda ? () => { setAtendimentoTodayOpen(false); onGoToAgenda(); } : undefined}
+            onGoToCrm={onGoToCrm ? () => { setAtendimentoTodayOpen(false); onGoToCrm(); } : undefined}
+          />}
+          <div className={`flex-1 min-h-0 flex-col ${showingToday ? 'hidden' : isToolbarSettingsOpen ? 'hidden lg:flex' : 'flex'}`}>
           {/* WhatsApp Web Search Bar — escala aumentada (pedido real,
               01/09/2026, print comparando lado a lado com o WhatsApp
               Business real): texto e altura ficavam bem menores que o
@@ -5460,8 +5484,8 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                 que já vale pros outros 3 itens desta barra). */}
             <button
               type="button"
-              onClick={() => { setSearchQuery(''); setActiveTabFilter('all'); setIsToolbarSettingsOpen(false); setIsUpcomingEventsPanelOpen(false); }}
-              className={`atendimento-bottom-nav__item${!isToolbarSettingsOpen && !isUpcomingEventsPanelOpen ? ' is-active' : ''}`}
+              onClick={() => { setAtendimentoTodayOpen(false); setSearchQuery(''); setActiveTabFilter('all'); setIsToolbarSettingsOpen(false); setIsUpcomingEventsPanelOpen(false); }}
+              className={`atendimento-bottom-nav__item${!showingToday && !isToolbarSettingsOpen && !isUpcomingEventsPanelOpen ? ' is-active' : ''}`}
             >
               <MessageCircle className="w-6 h-6" />
               <span>{t('conversations')}</span>
@@ -5497,7 +5521,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
             )}
             <button
               type="button"
-              onClick={() => setIsToolbarSettingsOpen((v) => { const next = !v; if (next) setIsUpcomingEventsPanelOpen(false); return next; })}
+              onClick={() => { setAtendimentoTodayOpen(false); setIsToolbarSettingsOpen((v) => { const next = !v; if (next) setIsUpcomingEventsPanelOpen(false); return next; }); }}
               className={`atendimento-bottom-nav__item${isToolbarSettingsOpen ? ' is-active' : ''}`}
             >
               <Settings className="w-6 h-6" />

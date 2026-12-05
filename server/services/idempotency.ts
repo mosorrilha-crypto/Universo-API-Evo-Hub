@@ -47,6 +47,12 @@ export async function markProcessedIfNew(messageId: string): Promise<boolean> {
   return true;
 }
 
+/** Claim an opaque marker for a best-effort side effect. Fails closed. */
+export async function claimProcessingMarkerOnce(marker: string): Promise<boolean> {
+  const { error } = await getPlatformDb().from('processed_webhook_messages').insert({ message_id: marker });
+  return !error;
+}
+
 /**
  * Desfaz a marcação de "já processada" — chamado quando o processamento
  * dessa mensagem falhou de verdade (ex: erro ao gravar no Postgres) ANTES

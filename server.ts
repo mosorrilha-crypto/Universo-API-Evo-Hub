@@ -16,6 +16,7 @@ import { createTelemetryRouter } from './server/routes/telemetry';
 import { createWebhooksRouter } from './server/routes/webhooks';
 import { createMetaCapiRouter } from './server/routes/metaCapi';
 import { createMetaAdsRouter } from './server/routes/metaAds';
+import { createAtendimentoTodayRouter } from './server/routes/atendimentoToday';
 import { createConversationsRouter } from './server/routes/conversations';
 import { createGoogleCalendarRouter } from './server/routes/googleCalendar';
 import { createAdminRouter } from './server/routes/admin';
@@ -202,6 +203,7 @@ async function startServer() {
   }));
   app.use(createMetaCapiRouter({ authenticateToken }));
   app.use(createMetaAdsRouter({ authenticateToken }));
+  app.use(createAtendimentoTodayRouter({ authenticateToken }));
   app.use(createConversationsRouter({
     authenticateToken,
     jwtSecret: config.jwtSecret,

@@ -6,7 +6,8 @@
  * (loga uma vez, não quebra o fluxo real que disparou o alerta).
  */
 import webpush from 'web-push';
-import { listSubscriptionsForTenant, removeSubscriptionByEndpoint, type PushSubscriptionKeys } from './pushSubscriptionStore';
+import { listSubscriptionsForTenant, removeSubscriptionByEndpoint, type PushSubscriptionKeys, type PushAudience } from './pushSubscriptionStore';
+import { isNewConversationPushPilot, privatePilotPush } from './newConversationPushPolicy';
 
 export interface PushPayload {
   title: string;
@@ -20,6 +21,8 @@ export interface PushPayload {
 let configured = false;
 let warnedMissingKeys = false;
 
+export function hasWebPushConfiguration(): boolean { return configured; }
+
 export function initWebPush(config: { vapidPublicKey?: string; vapidPrivateKey?: string; vapidSubject: string }): void {
   if (!config.vapidPublicKey || !config.vapidPrivateKey) return;
   webpush.setVapidDetails(config.vapidSubject, config.vapidPublicKey, config.vapidPrivateKey);
@@ -32,7 +35,7 @@ export function initWebPush(config: { vapidPublicKey?: string; vapidPrivateKey?:
  * isoladamente; 404/410 (Gone) indica que o navegador cancelou a assinatura
  * de verdade, então a linha é removida pra não tentar de novo pra sempre.
  */
-export async function sendPushToTenant(tenantId: string, payload: PushPayload): Promise<void> {
+export async function sendPushToTenant(tenantId: string, payload: PushPayload, options?: { audience?: PushAudience; shortLived?: boolean }): Promise<void> {
   if (!configured) {
     if (!warnedMissingKeys) {
       console.warn('⚠️  [Push] VAPID não configurado — notificação não enviada (configure VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY pra ativar).');
@@ -43,18 +46,20 @@ export async function sendPushToTenant(tenantId: string, payload: PushPayload): 
 
   let subscriptions: PushSubscriptionKeys[];
   try {
-    subscriptions = await listSubscriptionsForTenant(tenantId);
+    subscriptions = options?.audience ? await listSubscriptionsForTenant(tenantId, options.audience) : await listSubscriptionsForTenant(tenantId);
   } catch (err) {
     console.warn(`⚠️  [Push] tenant=${tenantId} falha ao listar assinaturas:`, (err as Error).message);
     return;
   }
   if (subscriptions.length === 0) return;
 
-  const body = JSON.stringify(payload);
+  // Never put customer identifiers, reason, or text on a pilot tenant lock screen.
+  const body = JSON.stringify(isNewConversationPushPilot(tenantId) ? privatePilotPush(payload.tag) : payload);
   await Promise.all(
     subscriptions.map(async (sub) => {
       try {
-        await webpush.sendNotification(sub, body);
+        if (options?.shortLived) await webpush.sendNotification(sub, body, { TTL: 300, timeout: 5000 });
+        else await webpush.sendNotification(sub, body);
       } catch (err: any) {
         if (err?.statusCode === 404 || err?.statusCode === 410) {
           await removeSubscriptionByEndpoint(sub.endpoint).catch(() => {});

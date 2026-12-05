@@ -1,4 +1,5 @@
 import { evolutionMediaReference } from '../services/evolutionMessageId';
+import { isAtendimentoTodayEnabled } from '../services/atendimentoToday';
 import { getAiReadiness } from '../services/aiReadiness';
 import { Router, type RequestHandler, type Response } from 'express';
 import crypto from 'crypto';
@@ -474,6 +475,8 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
 
   router.get('/api/conversations', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {
     const includeArchived = req.query.archived === 'true';
+    const tenantId = tenantOf(req);
+    const pilot = isAtendimentoTodayEnabled(tenantId) ? { todayEnabled: true } : {};
     if (req.query.pageSize !== undefined) {
       const { pageSize, offset: rawOffset, scope: rawScope, q, filter, phone } = req.query;
       const limit = Number(pageSize);
@@ -488,16 +491,17 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
           (filter !== undefined && filter !== 'unread' && filter !== 'window_open' && filter !== 'window_closed')) {
         return res.status(400).json({ error: 'Parâmetros inválidos para a lista de conversas.' });
       }
-      return res.json(await listConversationPage(tenantOf(req), {
+      const page = await listConversationPage(tenantId, {
         limit,
         offset,
         scope,
         filter: filter === 'unread' || filter === 'window_open' || filter === 'window_closed' ? filter : undefined,
         search: typeof q === 'string' ? q.trim() : undefined,
         phone: typeof phone === 'string' ? phone : undefined,
-      }));
+      });
+      return res.json({ ...page, ...pilot });
     }
-    res.json({ conversations: await listConversations(tenantOf(req), { includeArchived }) });
+    res.json({ conversations: await listConversations(tenantId, { includeArchived }), ...pilot });
   }));
 
   /**
