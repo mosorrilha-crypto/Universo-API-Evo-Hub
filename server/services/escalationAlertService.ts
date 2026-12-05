@@ -29,6 +29,7 @@
 import { getDb } from './db';
 import { sendAdminAlert } from './adminAlertChannel';
 import { sendPushToTenant } from './webPush';
+import { isNewConversationPushPilot } from './newConversationPushPolicy';
 import type { EscalationKind } from './escalationStore';
 
 export interface EscalationForAlert {
@@ -36,6 +37,7 @@ export interface EscalationForAlert {
   contactName?: string;
   reason: string;
   kind: EscalationKind;
+  sourceKey?: string;
 }
 
 /**
@@ -66,11 +68,16 @@ export async function notifyEscalationCreated(tenantId: string, escalation: Esca
   // Canal 1: push pro PWA do atendente (issue #159) — incondicional, nunca
   // depende da preferência de WhatsApp abaixo. Nunca lança (sendPushToTenant
   // já engole erro de assinatura individual).
-  await sendPushToTenant(tenantId, {
+  const push = {
     title: '🚨 Nova escalação',
     body: `${leadLabel} — ${escalation.reason}`,
     tag: `escalation-${escalation.phone}`,
-  });
+  };
+  if (isNewConversationPushPilot(tenantId) && escalation.sourceKey?.startsWith('generation-failed:')) {
+    await sendPushToTenant(tenantId, push, { audience: 'non-android' });
+  } else {
+    await sendPushToTenant(tenantId, push);
+  }
 
   // Canal 2: WhatsApp pro admin_alert_phone — condicionado à preferência do
   // tenant (default false, ver comentário de topo do arquivo).

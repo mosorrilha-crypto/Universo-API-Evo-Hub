@@ -22,6 +22,7 @@ import { getDb, getPlatformDb } from './db';
 import { runWithTenantDbContext } from './tenantDbContext';
 import { sendAdminAlert } from './adminAlertChannel';
 import { sendPushToTenant } from './webPush';
+import { isNewConversationPushPilot } from './newConversationPushPolicy';
 import { startPeriodicJob } from './periodicJob';
 
 const DEFAULT_INTERVAL_MS = 15 * 60 * 1000;
@@ -143,11 +144,16 @@ async function alertForTenant(row: AgentStatusRow, deps: AgentPausedAlertJobDeps
   // Canal 1: push pro PWA do atendente (issue #159) — independente do
   // admin_alert_phone abaixo, por dispositivo/operador que autorizou
   // notificação. Nunca lança (sendPushToTenant engole erro por assinatura).
-  await sendPushToTenant(row.tenant_id, {
+  const push = {
     title: '⚠️ Agente pausado com lead sem resposta',
     body: `${tenantName} — pausado há ${pausedMinutes}min, ex: ${leadLabel}`,
     tag: `agent-paused-${row.tenant_id}`,
-  });
+  };
+  if (isNewConversationPushPilot(row.tenant_id)) {
+    await sendPushToTenant(row.tenant_id, push, { audience: 'non-android' });
+  } else {
+    await sendPushToTenant(row.tenant_id, push);
+  }
 
   // Canal 2: WhatsApp template pro admin_alert_phone (canal original) —
   // condicionado à preferência do tenant (alert_preferences.agent_paused,

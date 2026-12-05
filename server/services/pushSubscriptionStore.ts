@@ -59,11 +59,17 @@ export async function removeSubscriptionByEndpoint(endpoint: string): Promise<vo
   if (error) throw error;
 }
 
-export async function listSubscriptionsForTenant(tenantId: string): Promise<PushSubscriptionKeys[]> {
+export type PushAudience = 'android' | 'non-android';
+
+export async function listSubscriptionsForTenant(tenantId: string, audience?: PushAudience): Promise<PushSubscriptionKeys[]> {
   const db = getDb();
-  const { data, error } = await db.from('push_subscriptions').select('endpoint, p256dh, auth').eq('tenant_id', tenantId);
+  const table = db.from('push_subscriptions');
+  const query = (audience ? table.select('endpoint, p256dh, auth, user_agent') : table.select('endpoint, p256dh, auth')).eq('tenant_id', tenantId);
+  if (audience === 'android') query.ilike('user_agent', '%Android%');
+  const { data, error } = await query;
   if (error) throw error;
-  return (data as Pick<PushSubscriptionRow, 'endpoint' | 'p256dh' | 'auth'>[]).map((row) => ({
+  const rows = (data || []) as (Pick<PushSubscriptionRow, 'endpoint' | 'p256dh' | 'auth'> & { user_agent?: string | null })[];
+  return rows.filter(row => !audience || /android/i.test(row.user_agent || '') === (audience === 'android')).map((row) => ({
     endpoint: row.endpoint,
     keys: { p256dh: row.p256dh, auth: row.auth },
   }));

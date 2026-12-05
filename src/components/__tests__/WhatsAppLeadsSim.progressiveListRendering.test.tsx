@@ -18,6 +18,7 @@ const jsonResponse = (body: unknown, ok = true) => ({
 const LEAD_COUNT = 150;
 
 let leadListRowRenderedIds: Set<string>;
+let todayEnabled = false;
 vi.mock('../chat/LeadListRow', () => ({
   LeadListRow: (props: { lead: { id: string; name: string } }) => {
     leadListRowRenderedIds.add(props.lead.id);
@@ -28,6 +29,16 @@ vi.mock('../chat/LeadListRow', () => ({
 vi.mock('../../lib/apiClient', () => ({
   apiFetch: vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
+    if (url === '/api/atendimento/today') {
+      return jsonResponse({ generatedAt: '2026-12-05T10:00:00Z', bookingsAvailable: true,
+        reply: [{ id: 'reply', phone: '59598400149', name: 'Contato da fila Hoje', responsible: 'Monique',
+          at: '2026-12-05T08:00:00Z', reason: 'price_question', hasConversation: true }],
+        followUp: [],
+        booking: [{ id: 'book', phone: '59598400123', name: 'Reserva do piloto', responsible: null,
+          at: '2026-12-05T08:00:00Z', reason: 'hold_waiting_deposit', hasConversation: false }],
+        more: { reply: false, followUp: false, booking: false },
+      });
+    }
     if (url.startsWith('/api/conversations?archived=true')) {
       const conversations = Array.from({ length: LEAD_COUNT }, (_, i) => ({
         phone: `59598400${String(i).padStart(4, '0')}`,
@@ -47,6 +58,7 @@ vi.mock('../../lib/apiClient', () => ({
       return jsonResponse({
         conversations: matches.slice(offset, offset + limit),
         nextOffset: offset + limit < matches.length ? offset + limit : null,
+        todayEnabled,
       });
     }
     return jsonResponse({}, false);
@@ -66,6 +78,7 @@ vi.stubGlobal('EventSource', FakeEventSource as any);
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  todayEnabled = false;
 });
 
 function scrollListToBottom(container: Element) {
@@ -90,6 +103,7 @@ describe('WhatsAppLeadsSim — carregamento progressivo da lista de conversas', 
     // devem ter sido renderizadas — nenhuma das últimas (ex: "Lead 149").
     expect(leadListRowRenderedIds.size).toBe(60);
     expect(screen.queryByText('Lead 149')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^(Hoje|Hoy)$/ })).toBeNull();
     expect(apiFetch).toHaveBeenCalledWith(expect.stringContaining('pageSize=60&offset=0&scope=active'));
 
     const scrollContainer = container.querySelector('.overflow-y-auto.divide-y') as HTMLElement;
@@ -119,5 +133,28 @@ describe('WhatsAppLeadsSim — carregamento progressivo da lista de conversas', 
     fireEvent.change(screen.getByPlaceholderText(/buscar|pesquisar/i), { target: { value: 'Lead 149' } });
     await waitFor(() => expect(screen.getByText('Lead 149')).toBeTruthy());
     expect(apiFetch).toHaveBeenCalledWith(expect.stringContaining('q=Lead+149'));
+  });
+
+  it('loads Hoje only after its Atendimento button is opened and links the exact contact', async () => {
+    leadListRowRenderedIds = new Set();
+    todayEnabled = true;
+    const onOpenTodayConversation = vi.fn();
+    render(<AppPreferencesProvider>
+      <WhatsAppLeadsSim onSaveTranscript={vi.fn()} activeTenant={INITIAL_TENANTS[0]} knowledgeBase={emptyKnowledgeBase}
+        onOpenTodayConversation={onOpenTodayConversation} onGoToAgenda={vi.fn()} />
+    </AppPreferencesProvider>);
+    const open = await screen.findByRole('button', { name: /^(Hoje|Hoy)$/ });
+    const todayRequests = () => vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/atendimento/today');
+    expect(todayRequests()).toHaveLength(0);
+    fireEvent.click(open);
+    expect(await screen.findByText('Contato da fila Hoje')).toBeTruthy();
+    expect(screen.getByText(/pré-reserva|pre-reserva/i)).toBeTruthy();
+    expect(todayRequests()).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /Atualizar Hoje|Actualizar Hoy/ }));
+    await waitFor(() => expect(todayRequests()).toHaveLength(2));
+    fireEvent.click(await screen.findByRole('button', { name: /Abrir conversa/ }));
+    expect(onOpenTodayConversation).toHaveBeenCalledExactlyOnceWith('59598400149');
+    expect(screen.queryByText('Contato da fila Hoje')).toBeNull();
+    expect(todayRequests().every(([, options]) => !options?.method)).toBe(true);
   });
 });

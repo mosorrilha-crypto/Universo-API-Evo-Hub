@@ -1803,6 +1803,7 @@ export const App: React.FC = () => {
             onOpenContactFinance={canSeeFinancial ? handleNavigateToFinancial : undefined}
             onFinanceChanged={canSeeFinancial ? refreshFinance : undefined}
             financeDataStatus={canSeeFinancial ? financeDataStatus : undefined}
+            onOpenTodayConversation={(phone) => setWhatsAppOpenLead({ phone, requestId: Date.now() })}
             openLeadPhone={whatsAppOpenLead?.phone}
             openLeadRequestId={whatsAppOpenLead?.requestId}
             onThreadOpenChange={setIsMobileWhatsAppThreadOpen}
