@@ -48,6 +48,8 @@ vi.mock('../../services/googleCalendar', () => ({
 
 const { createConversationsRouter } = await import('../conversations');
 const { initDb } = await import('../../services/db');
+const { createAppointmentHold, markPaymentPendingVerification } = await import('../../services/appointmentStore');
+const { createFinancialRouter } = await import('../financial');
 const { createFakeSupabase } = await import('../../services/__tests__/fakeSupabase');
 
 const TENANT_ID = 'tenant-a';
@@ -79,6 +81,7 @@ beforeAll(async () => {
       isFinancialModuleEnabled: async () => true,
     })
   );
+  app.use(createFinancialRouter({ authenticateToken: fakeAuthenticateToken as any, isFinancialModuleEnabled: async () => true }));
   await new Promise<void>((resolve) => {
     server = app.listen(0, () => resolve());
   });
@@ -269,5 +272,76 @@ describe('POST /api/escalations/:id/resolve-payment — pré-reserva sem evento 
     expect(createCalendarEvent).not.toHaveBeenCalled();
     const data = await res.json();
     expect(data.appointment.eventId).toBe('evt-ja-existente');
+  });
+});
+
+describe('fluxo operador: conversa → pré-reserva → conferência do sinal → baixa', () => {
+  it('só vincula evento e lança o sinal conferido; repetir o card não duplica', async () => {
+    // Fixture exclusivamente sintética, sem rede de WhatsApp/Calendar ou produção.
+    const phone = '595980000001';
+    const now = new Date().toISOString();
+    supabase = createFakeSupabase({
+      tenants: [{ id: TENANT_ID, name: 'Estúdio de teste' }],
+      conversations: [{ id: 'conversation-test', tenant_id: TENANT_ID, phone, name: 'Contato sintético', updated_at: now }],
+      escalations: [],
+    });
+    initDb(supabase);
+    const conversation = await fetch(`${baseUrl}/api/conversations/${phone}`);
+    expect(conversation.status).toBe(200);
+    expect((await conversation.json()).conversation).toMatchObject({ name: 'Contato sintético' });
+
+    const appointmentUrl = `${baseUrl}/api/conversations/${phone}/appointment`;
+    const snapshotUrl = `${baseUrl}/api/financial/transactions`;
+    const getAppointment = async () => {
+      const response = await fetch(appointmentUrl);
+      expect(response.status).toBe(200);
+      return (await response.json()).appointment;
+    };
+    const getFinance = async () => {
+      const response = await fetch(snapshotUrl);
+      expect(response.status).toBe(200);
+      return (await response.json()).transactions;
+    };
+    expect(await getAppointment()).toBeNull();
+    await createAppointmentHold(TENANT_ID, phone, {
+      summary: 'Micropigmentação fictícia',
+      startIso: '2030-01-03T09:30:00',
+      endIso: '2030-01-03T11:00:00',
+      heldUntil: '2030-01-01T09:30:00-03:00',
+    });
+    expect(await getAppointment()).toMatchObject({ paymentStatus: 'awaiting_payment' });
+    expect((await getAppointment()).eventId).toBeFalsy();
+    expect(await getFinance()).toEqual([]);
+    expect(createCalendarEvent).not.toHaveBeenCalled();
+
+    await markPaymentPendingVerification(TENANT_ID, phone, 'proof-synthetic');
+    // Reproduz o card que o webhook já teria criado; não passa mídia pelo Gemini.
+    supabase.__tables.escalations = [{
+      id: 'proof-review-test', tenant_id: TENANT_ID, phone, contact_name: 'Contato sintético',
+      reason: 'Comprovante sintético', resolved: false, status: 'open', kind: 'payment_proof', created_at: now,
+    }];
+    expect(await getAppointment()).toMatchObject({ paymentStatus: 'pending_verification', paymentProofMessageId: 'proof-synthetic' });
+    expect((await getAppointment()).eventId).toBeFalsy();
+    expect(await getFinance()).toEqual([]);
+
+    const approve = () => fetch(`${baseUrl}/api/escalations/proof-review-test/resolve-payment`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone, status: 'verified', amountReceived: 50000, totalAmount: 550000 }),
+    });
+    const first = await approve();
+    expect(first.status).toBe(200);
+    expect(await first.json()).toMatchObject({
+      appointment: { eventId: 'evt-criado-na-aprovacao', paymentStatus: 'verified' },
+      payment: { amountReceived: 50000, totalAmount: 550000, remainingAmount: 500000 },
+      escalation: { id: 'proof-review-test', resolved: true },
+    });
+    expect(await getAppointment()).toMatchObject({ eventId: 'evt-criado-na-aprovacao', paymentStatus: 'verified' });
+    expect(await getFinance()).toEqual([expect.objectContaining({
+      amount: 50000, appointmentTotalAmount: 550000, status: 'pago', sourceRef: 'apt:evt-criado-na-aprovacao',
+    })]);
+    expect((await approve()).status).toBe(409);
+    expect(await getFinance()).toHaveLength(1);
+    expect(checkFreeBusy).toHaveBeenCalledTimes(1);
+    expect(createCalendarEvent).toHaveBeenCalledTimes(1);
   });
 });

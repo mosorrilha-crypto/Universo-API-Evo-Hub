@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
-import { ArrowLeft, CalendarClock, ClipboardList, MessageCircle, RefreshCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, CalendarClock, ClipboardList, MessageCircle, RefreshCw, History } from 'lucide-react';
 import { apiFetch } from '../../lib/apiClient';
-import type { AtendimentoTodaySnapshot, TodayCard } from '../../lib/atendimentoToday';
+import { todayResolutionAnchor, type AtendimentoTodaySnapshot, type TodayCard, type TodayOlderPage, type TodayResolutionAnchor } from '../../lib/atendimentoToday';
+import { ResolveTodayCase } from './ResolveTodayCase';
 
 const labels: Record<TodayCard['reason'], [pt: string, es: string]> = {
   price_question: ['Pode ser pergunta de preço', 'Puede ser una consulta de precio'],
@@ -21,13 +22,51 @@ const labels: Record<TodayCard['reason'], [pt: string, es: string]> = {
 interface Props {
   isSpanish: boolean;
   onClose: () => void;
-  onOpenConversation?: (phone: string) => void;
+  onOpenConversation?: (phone: string, anchor?: TodayResolutionAnchor) => void;
+  mobileRefresh?: boolean;
   onGoToAgenda?: () => void;
   onGoToCrm?: () => void;
 }
 
-export function AtendimentoToday({ isSpanish, onClose, onOpenConversation, onGoToAgenda, onGoToCrm }: Props) {
+export function AtendimentoToday({ isSpanish, onClose, onOpenConversation, onGoToAgenda, onGoToCrm, mobileRefresh }: Props) {
   const [revision, setRevision] = useState(0);
+  const [older, setOlder] = useState<TodayOlderPage | null>(null);
+  const [olderStatus, setOlderStatus] = useState<'idle' | 'loading' | 'error'>('idle');
+  const olderRequest = useRef<AbortController | null>(null);
+  const [resolvedNotice, setResolvedNotice] = useState(false);
+  useEffect(() => () => olderRequest.current?.abort(), []);
+
+  async function loadOlder() {
+    if (olderRequest.current || (older && !older.nextCursor)) return;
+    const controller = new AbortController();
+    olderRequest.current = controller;
+    setOlderStatus('loading');
+    const query = older?.nextCursor ? '?' + new URLSearchParams({ cursor: older.nextCursor }) : '';
+    try {
+      const response = await apiFetch('/api/atendimento/today/older' + query, { signal: controller.signal });
+      if (!response.ok) throw new Error();
+      const page = await response.json() as TodayOlderPage;
+      if (!page || !Array.isArray(page.items) || (page.nextCursor !== null && typeof page.nextCursor !== 'string')) throw new Error();
+      if (!controller.signal.aborted) {
+        setOlder(previous => ({
+          ...page,
+          items: [...new Map([...(previous?.items ?? []), ...page.items].map(row => [row.id, row])).values()],
+        }));
+        setOlderStatus('idle');
+      }
+    } catch {
+      if (!controller.signal.aborted) setOlderStatus('error');
+    } finally {
+      if (olderRequest.current === controller) olderRequest.current = null;
+    }
+  }
+
+  const refresh = () => {
+    olderRequest.current?.abort();
+    olderRequest.current = null;
+    setOlder(null); setOlderStatus('idle'); setResolvedNotice(false);
+    setRevision(value => value + 1);
+  };
   const [snapshot, setSnapshot] = useState<AtendimentoTodaySnapshot | null>(null);
   const [status, setStatus] = useState<'loading' | 'error' | 'ready'>('loading');
   useEffect(() => {
@@ -59,16 +98,38 @@ export function AtendimentoToday({ isSpanish, onClose, onOpenConversation, onGoT
     { key: 'followUp', label: isSpanish ? 'Seguimiento acordado' : 'Retorno combinado', icon: ClipboardList },
     { key: 'booking', label: isSpanish ? 'Confirmar horario o seña' : 'Confirmar horário ou sinal', icon: CalendarClock },
   ] as const;
-  const labelButton = 'rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800';
+  const labelButton = 'min-h-10 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800';
+  const renderRow = (row: TodayCard, group: 'reply' | 'followUp' | 'booking' | 'older') => {
+    const anchor = group === 'reply' || group === 'older' ? todayResolutionAnchor(row) : undefined;
+    return <li key={row.phone + ':' + row.id} className={`rounded-xl border border-slate-800 bg-slate-900/60 p-2.5 ${mobileRefresh ? 'max-lg:bg-[#101d32]' : ''}`}>
+      <p className="break-words text-xs font-bold text-slate-100">{row.name}</p>
+      <p className="mt-1 text-xs text-slate-200">{labels[row.reason]?.[isSpanish ? 1 : 0] ?? 'Revisar'}</p>
+      {row.title && <p className="mt-1 break-words text-xs text-slate-300">{row.title}</p>}
+      <p className="mt-1 text-[11px] text-slate-400">{format(row.at, row.dateOnly)}{row.responsible ? ' · ' + row.responsible : null}</p>
+      {row.heldUntil && <p className="mt-1 text-[11px] text-amber-300">{isSpanish ? 'Vence: ' : 'Expira: '}{format(row.heldUntil)}</p>}
+      <div className="mt-2 flex flex-wrap items-start gap-1.5">
+        {row.hasConversation && onOpenConversation && <button type="button" className={labelButton} onClick={() => onOpenConversation(row.phone, anchor)}>
+          {isSpanish ? 'Abrir conversación' : 'Abrir conversa'}
+        </button>}
+        {!row.hasConversation && group === 'followUp' && onGoToCrm && <button type="button" className={labelButton} onClick={onGoToCrm}>Abrir CRM</button>}
+        {group === 'booking' && onGoToAgenda && <button type="button" className={labelButton} onClick={onGoToAgenda}>Ver agenda</button>}
+        {anchor && <div key={anchor.anchorMessageId}><ResolveTodayCase anchor={anchor} isSpanish={isSpanish} onResolved={() => {
+          setSnapshot(previous => previous && ({ ...previous, reply: previous.reply.filter(item => item.id !== row.id) }));
+          setOlder(previous => previous && ({ ...previous, items: previous.items.filter(item => item.id !== row.id) }));
+          setResolvedNotice(true);
+        }} /></div>}
+      </div>
+    </li>;
+  };
   return (
     <section aria-label={isSpanish ? 'Hoy en Atención' : 'Hoje no Atendimento'} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      <header className="sticky top-0 z-10 border-b border-slate-800 bg-[#111b21] p-3">
+      <header className={`sticky top-0 z-10 border-b border-slate-800 bg-[#111b21] p-3 ${mobileRefresh ? 'max-lg:bg-[#0b1425]' : ''}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <button type="button" onClick={onClose} className="flex items-center gap-1 text-xs font-semibold text-slate-300">
+          {!mobileRefresh && <button type="button" onClick={onClose} className="flex items-center gap-1 text-xs font-semibold text-slate-300">
             <ArrowLeft className="h-4 w-4" />{isSpanish ? 'Conversaciones' : 'Conversas'}
-          </button>
+          </button>}
           <button type="button" aria-label={isSpanish ? 'Actualizar Hoy' : 'Atualizar Hoje'}
-            disabled={status === 'loading'} className={labelButton + ' disabled:opacity-50'} onClick={() => setRevision(value => value + 1)}>
+            disabled={status === 'loading'} className={labelButton + ' disabled:opacity-50'} onClick={refresh}>
             <RefreshCw className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -82,6 +143,7 @@ export function AtendimentoToday({ isSpanish, onClose, onOpenConversation, onGoT
       {status === 'error' && <p role="alert" className="p-3 text-xs text-rose-300">{isSpanish
         ? 'No se pudieron cargar las pendientes. Tocá actualizar para intentar de nuevo.'
         : 'Não foi possível carregar as pendências. Toque em atualizar para tentar de novo.'}</p>}
+      {resolvedNotice && <p role="status" className="px-3 pt-2 text-xs text-emerald-200">{isSpanish ? 'Marcado como resuelto.' : 'Marcado como resolvido.'}</p>}
       {snapshot && <div className="space-y-5 p-3">
         {sections.map(({ key, label, icon: Icon }) => {
           if (key === 'booking' && !snapshot.bookingsAvailable) return null;
@@ -93,28 +155,21 @@ export function AtendimentoToday({ isSpanish, onClose, onOpenConversation, onGoT
               : 'Sugestões entre conversas recentes das últimas 24 horas.'}</p>}
             {rows.length === 0 && <p className="mt-2 text-xs text-slate-400">{isSpanish ? 'Sin casos en esta revisión.' : 'Nenhum caso nesta revisão.'}</p>}
             <ul className="mt-2 space-y-2">
-              {rows.map(row => <li key={row.phone + ':' + row.id} className="rounded-xl border border-slate-800 bg-slate-900/60 p-2.5">
-                <p className="break-words text-xs font-bold text-slate-100">{row.name}</p>
-                <p className="mt-1 text-xs text-slate-200">{labels[row.reason]?.[isSpanish ? 1 : 0] ?? (isSpanish ? 'Revisar' : 'Revisar')}</p>
-                {row.title && <p className="mt-1 break-words text-xs text-slate-300">{row.title}</p>}
-                <p className="mt-1 text-[11px] text-slate-400">{format(row.at, row.dateOnly)} · {row.responsible || (isSpanish ? 'Sin responsable asignado' : 'Sem responsável definido')}</p>
-                {row.heldUntil && <p className="mt-1 text-[11px] text-amber-300">{isSpanish ? 'Vence: ' : 'Expira: '}{format(row.heldUntil)}</p>}
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {row.hasConversation && onOpenConversation && <button type="button" className={labelButton} onClick={() => onOpenConversation(row.phone)}>
-                    {isSpanish ? 'Abrir conversación' : 'Abrir conversa'}
-                  </button>}
-                  {!row.hasConversation && key === 'followUp' && onGoToCrm && <button type="button" className={labelButton} onClick={onGoToCrm}>
-                    {isSpanish ? 'Abrir CRM' : 'Abrir CRM'}
-                  </button>}
-                  {key === 'booking' && onGoToAgenda && <button type="button" className={labelButton} onClick={onGoToAgenda}>
-                    {isSpanish ? 'Ver agenda' : 'Ver agenda'}
-                  </button>}
-                </div>
-              </li>)}
+              {rows.map(row => renderRow(row, key))}
             </ul>
             {snapshot.more?.[key] && <p className="mt-2 text-[11px] text-slate-400">{isSpanish ? 'Mostrando los primeros 12 casos.' : 'Mostrando os primeiros 12 casos.'}</p>}
           </section>;
         })}
+        <section aria-label={isSpanish ? 'Pendientes anteriores' : 'Pendências antigas'}>
+          <h3 className="flex items-center gap-1.5 text-xs font-bold text-slate-100"><History className="h-4 w-4 text-amber-300" />{isSpanish ? 'Pendientes anteriores' : 'Pendências antigas'}</h3>
+          <p className="mt-1 text-[11px] text-slate-400">{isSpanish ? 'Sugerencias de más de 24 h, hasta los últimos 7 días.' : 'Sugestões de mais de 24 h, até os últimos 7 dias.'}</p>
+          {older?.items.length === 0 && <p className="mt-2 text-xs text-slate-400">{isSpanish ? 'Sin casos en esta revisión.' : 'Nenhum caso nesta revisão.'}</p>}
+          <ul className="mt-2 space-y-2">{older?.items.map(row => renderRow(row, 'older'))}</ul>
+          {olderStatus === 'error' && <p role="alert" className="mt-2 text-xs text-rose-300">{isSpanish ? 'No se pudieron cargar. Intentá de nuevo.' : 'Não foi possível carregar. Tente de novo.'}</p>}
+          {(!older || older.nextCursor) && <button type="button" className={labelButton + ' mt-2 disabled:opacity-60'} disabled={olderStatus === 'loading'} onClick={loadOlder}>
+            {olderStatus === 'loading' ? (isSpanish ? 'Cargando…' : 'Carregando…') : older ? (isSpanish ? 'Ver más pendientes' : 'Ver mais pendências') : (isSpanish ? 'Cargar pendientes anteriores' : 'Carregar pendências antigas')}
+          </button>}
+        </section>
       </div>}
     </section>
   );

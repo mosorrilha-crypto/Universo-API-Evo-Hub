@@ -4166,3 +4166,11 @@ html[data-theme='light'] .border-violet-500\/25,
 html[data-theme='light'] .border-violet-500\/30 {
   border-color: var(--app-info-border) !important;
 }
+
+/* Atendimento mobile pilot: the message area shrinks, not the composer. */
+.atendimento-chat-shell[data-mobile-pilot='true'] {
+  grid-template-rows: minmax(0, 1fr);
+}
+.atendimento-chat-shell[data-composer-keyboard='open'] .atendimento-bottom-nav {
+  display: none;
+}
