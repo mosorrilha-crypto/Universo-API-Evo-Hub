@@ -95,3 +95,10 @@ export function isAtendimentoMobileEnabled(tenantId: string): boolean {
   return isAtendimentoTodayEnabled(tenantId) &&
     (process.env.ATENDIMENTO_MOBILE_TENANT_IDS ?? '').split(',').some(id => id.trim() === tenantId);
 }
+
+// Preview is opt-in per company and management session, independent of rollout.
+export function canPreviewAtendimentoMobile(tenantId: string, role: unknown): boolean {
+  return (role === 'manager' || role === 'admin' || role === 'saas_admin') &&
+    isAtendimentoTodayEnabled(tenantId) && !isAtendimentoMobileEnabled(tenantId) &&
+    (process.env.ATENDIMENTO_MOBILE_PREVIEW_TENANT_IDS ?? '').split(',').some(id => id.trim() === tenantId);
+}

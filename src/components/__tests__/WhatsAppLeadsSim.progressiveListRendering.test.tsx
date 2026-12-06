@@ -19,6 +19,7 @@ const LEAD_COUNT = 150;
 
 let leadListRowRenderedIds: Set<string>;
 let todayEnabled = false;
+let mobilePreviewAllowed = false;
 vi.mock('../chat/LeadListRow', () => ({
   LeadListRow: (props: { lead: { id: string; name: string } }) => {
     leadListRowRenderedIds.add(props.lead.id);
@@ -59,6 +60,7 @@ vi.mock('../../lib/apiClient', () => ({
         conversations: matches.slice(offset, offset + limit),
         nextOffset: offset + limit < matches.length ? offset + limit : null,
         todayEnabled,
+        todayMobilePreviewAllowed: mobilePreviewAllowed,
       });
     }
     return jsonResponse({}, false);
@@ -79,6 +81,7 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   todayEnabled = false;
+  mobilePreviewAllowed = false;
 });
 
 function scrollListToBottom(container: Element) {
@@ -133,6 +136,41 @@ describe('WhatsAppLeadsSim — carregamento progressivo da lista de conversas', 
     fireEvent.change(screen.getByPlaceholderText(/buscar|pesquisar/i), { target: { value: 'Lead 149' } });
     await waitFor(() => expect(screen.getByText('Lead 149')).toBeTruthy());
     expect(apiFetch).toHaveBeenCalledWith(expect.stringContaining('q=Lead+149'));
+  });
+
+  it('switches the mobile layout only in the current mounted session', async () => {
+    leadListRowRenderedIds = new Set();
+    todayEnabled = true;
+    mobilePreviewAllowed = true;
+    const previous = window.matchMedia;
+    window.matchMedia = (query: string) => ({
+      matches: query.includes('max-width: 1023px'), media: query,
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    } as unknown as MediaQueryList);
+    const component = () => <AppPreferencesProvider>
+      <WhatsAppLeadsSim onSaveTranscript={vi.fn()} activeTenant={INITIAL_TENANTS[0]} knowledgeBase={emptyKnowledgeBase} />
+    </AppPreferencesProvider>;
+    const nav = () => screen.queryByRole('navigation', { name: /Visão do atendimento|Vista de atención/ });
+    const enable = () => screen.findByRole('button', { name: /Testar visual móvel|Probar el diseño móvil/ });
+    try {
+      const view = render(component());
+      fireEvent.click(await screen.findByRole('button', { name: /^(Hoje|Hoy)$/ }));
+      expect(nav()).toBeNull();
+      fireEvent.click(await enable());
+      await waitFor(() => expect(nav()).toBeTruthy());
+      expect(vi.mocked(apiFetch).mock.calls.filter(([url]) => url === '/api/atendimento/today')).toHaveLength(1);
+      fireEvent.click(screen.getByRole('button', { name: /Voltar ao visual anterior|Volver al diseño anterior/ }));
+      expect(nav()).toBeNull();
+      fireEvent.click(await enable());
+      await waitFor(() => expect(nav()).toBeTruthy());
+      view.unmount();
+      render(component());
+      fireEvent.click(await screen.findByRole('button', { name: /^(Hoje|Hoy)$/ }));
+      await enable();
+      expect(nav()).toBeNull();
+    } finally {
+      window.matchMedia = previous;
+    }
   });
 
   it('loads Hoje only after its Atendimento button is opened and links the exact contact', async () => {
