@@ -6,7 +6,7 @@ import { ManualFollowUp } from './owner-panel/ManualFollowUp';
 import type { TodayResolutionAnchor } from '../lib/atendimentoToday';
 import { useAtendimentoMobileChat } from '../hooks/useAtendimentoMobileChat';
 import { AiReadinessBadge } from './chat/AiReadinessBadge';
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import { LeadInfo, TranscriptionResult, SavedTranscriptItem, ChatMessage, FullConversationAnalysis, AgentKnowledgeBase, Tenant, type ActiveTab, type ContactAgentContext, type ContactJourneyEvent, type EscalationInfo, type FinancialTransaction, type PaymentMethod, type PaymentStatus } from '../types';
 import { blobToBase64, createSpeechAudioBlob } from '../utils/audioUtils';
 import { apiFetch, getTenantOverride } from '../lib/apiClient';
@@ -737,8 +737,15 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
     if (showArchived) void fetchListPageRef.current?.('archived', 0, undefined, true);
   }, [showArchived]);
 
+  const conversationListRef = useRef<HTMLDivElement>(null);
+  const returnListPositionRef = useRef<{ tenantId: string; top: number } | null>(null);
+  const restoredListTopRef = useRef<number | null>(null);
   const handleConversationListScroll = (event: React.UIEvent<HTMLDivElement>) => {
     const el = event.currentTarget;
+    // A restauração de posição não deve buscar outra página sozinha.
+    const restoredTop = restoredListTopRef.current;
+    restoredListTopRef.current = null;
+    if (restoredTop !== null && el.scrollTop === restoredTop) return;
     if (el.scrollHeight - el.scrollTop - el.clientHeight > 400) return;
     const offset = activeListPageRef.current.nextOffset;
     if (offset !== null) void fetchListPageRef.current?.('active', offset);
@@ -1469,6 +1476,21 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   const modernMobile = mobileCandidate && isModernRequested;
   const showingToday = atendimentoTodayEnabled && atendimentoTodayOpen;
   const [isToolbarSettingsOpen, setIsToolbarSettingsOpen] = useState(false);
+  const preservePreviewQueue = modernMobile && mobilePreviewActive;
+  useLayoutEffect(() => {
+    if (!preservePreviewQueue) {
+      returnListPositionRef.current = null;
+      restoredListTopRef.current = null;
+      return;
+    }
+    if (mobileThreadOpen || showingToday || isToolbarSettingsOpen) return;
+    const previous = returnListPositionRef.current;
+    returnListPositionRef.current = null;
+    const list = conversationListRef.current;
+    if (!list || previous?.tenantId !== activeTenant.id || list.scrollTop === previous.top) return;
+    list.scrollTop = previous.top;
+    restoredListTopRef.current = list.scrollTop;
+  }, [preservePreviewQueue, mobileThreadOpen, showingToday, isToolbarSettingsOpen, activeTenant.id]);
 
   // TASK-0336 (achado real, print anotado): os overlays que reservam espaço
   // pro `.atendimento-bottom-nav` (gaveta Ferramentas aqui embaixo e o
@@ -3295,6 +3317,10 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   // (POST /read, zera localmente pra feedback imediato sem esperar o
   // próximo polling de 8s).
   const handleSelectLead = (lead: LeadInfo) => {
+    if (preservePreviewQueue && !mobileThreadOpen && !showingToday && !isToolbarSettingsOpen && conversationListRef.current) {
+      returnListPositionRef.current = { tenantId: activeTenant.id, top: conversationListRef.current.scrollTop };
+      restoredListTopRef.current = null;
+    }
     setActiveLeadId(lead.id);
     setMobileThreadOpen(true);
     setIsHeaderMenuOpen(false);
@@ -3353,8 +3379,10 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
       return;
     }
     lastOpenedRequestIdRef.current = openLeadRequestId;
-    setShowArchived(false);
-    setActiveTabFilter('all');
+    if (!preservePreviewQueue || !showingToday) {
+      setShowArchived(false);
+      setActiveTabFilter('all');
+    }
     handleSelectLead(lead);
   }, [openLeadPhone, openLeadRequestId, activeTenant.id, leads]);
 
@@ -5146,12 +5174,13 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
             </button>
           )}
           {showingToday && <AtendimentoToday isSpanish={isSpanish} mobileRefresh={modernMobile}
+            preserveQueuePosition={preservePreviewQueue} queueVisible={!mobileThreadOpen}
             onToggleMobilePreview={canPreviewOnThisSession && mobileCandidate ? () =>
               setPreviewTenantId(current => current === activeTenant.id ? null : activeTenant.id) : undefined}
             onClose={() => setAtendimentoTodayOpen(false)}
             onOpenConversation={onOpenTodayConversation ? (phone, anchor) => {
               setTodayThreadAnchor(anchor ? { ...anchor, tenantId: activeTenant.id } : null);
-              setAtendimentoTodayOpen(false);
+              if (!preservePreviewQueue) setAtendimentoTodayOpen(false);
               onOpenTodayConversation(phone);
             } : undefined}
             onGoToAgenda={onGoToAgenda ? () => { setAtendimentoTodayOpen(false); onGoToAgenda(); } : undefined}
@@ -5402,6 +5431,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
           {/* WhatsApp Web Chat List */}
           <div
             className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800/40 scrollbar-thin"
+            ref={conversationListRef}
             onScroll={handleConversationListScroll}
           >
             {/* Seção "Arquivadas" — colapsável, fixa no topo da lista, igual ao WhatsApp Web real */}

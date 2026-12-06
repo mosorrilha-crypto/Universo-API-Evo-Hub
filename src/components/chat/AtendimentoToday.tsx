@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, CalendarClock, ClipboardList, MessageCircle, RefreshCw, History } from 'lucide-react';
 import { apiFetch } from '../../lib/apiClient';
 import { todayResolutionAnchor, type AtendimentoTodaySnapshot, type TodayCard, type TodayOlderPage, type TodayResolutionAnchor } from '../../lib/atendimentoToday';
@@ -19,17 +19,37 @@ const labels: Record<TodayCard['reason'], [pt: string, es: string]> = {
   deposit_verified_with_calendar: ['Pagamento verificado e evento vinculado. Revise a confirmação com o cliente.', 'Pago verificado y turno vinculado. Revisá la confirmación con el cliente.'],
 };
 
+// Short, actionable labels without claiming to know the customer's intent or payment status.
+const previewLabels: Partial<typeof labels> = {
+  price_question: ['Responder: possível dúvida de preço', 'Responder: posible consulta de precio'],
+  schedule_question: ['Responder: possível pedido de horário', 'Responder: posible pedido de turno'],
+  customer_question: ['Aguardando sua resposta', 'Espera tu respuesta'],
+  message_review: ['Revisar última mensagem', 'Revisar el último mensaje'],
+  attachment_review: ['Revisar anexo recebido', 'Revisar el adjunto recibido'],
+  hold_waiting_deposit: ['Falta confirmar o sinal. Horário ainda não confirmado.', 'Falta confirmar la seña. Turno aún sin confirmar.'],
+};
+
 interface Props {
   isSpanish: boolean;
   onClose: () => void;
   onOpenConversation?: (phone: string, anchor?: TodayResolutionAnchor) => void;
   mobileRefresh?: boolean;
+  preserveQueuePosition?: boolean;
+  queueVisible?: boolean;
   onToggleMobilePreview?: () => void;
   onGoToAgenda?: () => void;
   onGoToCrm?: () => void;
 }
 
-export function AtendimentoToday({ isSpanish, onClose, onOpenConversation, onGoToAgenda, onGoToCrm, mobileRefresh, onToggleMobilePreview }: Props) {
+export function AtendimentoToday({ isSpanish, onClose, onOpenConversation, onGoToAgenda, onGoToCrm, mobileRefresh, onToggleMobilePreview, preserveQueuePosition, queueVisible = true }: Props) {
+  const queueRef = useRef<HTMLElement>(null);
+  const returnPositionRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (!preserveQueuePosition) returnPositionRef.current = null;
+    if (!queueVisible || returnPositionRef.current === null || !queueRef.current) return;
+    queueRef.current.scrollTop = returnPositionRef.current;
+    returnPositionRef.current = null;
+  }, [preserveQueuePosition, queueVisible]);
   const [revision, setRevision] = useState(0);
   const [older, setOlder] = useState<TodayOlderPage | null>(null);
   const [olderStatus, setOlderStatus] = useState<'idle' | 'loading' | 'error'>('idle');
@@ -101,15 +121,19 @@ export function AtendimentoToday({ isSpanish, onClose, onOpenConversation, onGoT
   ] as const;
   const labelButton = 'min-h-10 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800';
   const renderRow = (row: TodayCard, group: 'reply' | 'followUp' | 'booking' | 'older') => {
+    const reasonLabel = (preserveQueuePosition ? previewLabels[row.reason] : undefined) ?? labels[row.reason];
     const anchor = group === 'reply' || group === 'older' ? todayResolutionAnchor(row) : undefined;
     return <li key={row.phone + ':' + row.id} className={`rounded-xl border border-slate-800 bg-slate-900/60 p-2.5 ${mobileRefresh ? 'max-lg:bg-[#101d32]' : ''}`}>
       <p className="break-words text-xs font-bold text-slate-100">{row.name}</p>
-      <p className="mt-1 text-xs text-slate-200">{labels[row.reason]?.[isSpanish ? 1 : 0] ?? 'Revisar'}</p>
+      <p className="mt-1 text-xs text-slate-200">{reasonLabel?.[isSpanish ? 1 : 0] ?? 'Revisar'}</p>
       {row.title && <p className="mt-1 break-words text-xs text-slate-300">{row.title}</p>}
       <p className="mt-1 text-[11px] text-slate-400">{format(row.at, row.dateOnly)}{row.responsible ? ' · ' + row.responsible : null}</p>
       {row.heldUntil && <p className="mt-1 text-[11px] text-amber-300">{isSpanish ? 'Vence: ' : 'Expira: '}{format(row.heldUntil)}</p>}
       <div className="mt-2 flex flex-wrap items-start gap-1.5">
-        {row.hasConversation && onOpenConversation && <button type="button" className={labelButton} onClick={() => onOpenConversation(row.phone, anchor)}>
+        {row.hasConversation && onOpenConversation && <button type="button" className={labelButton} onClick={() => {
+          if (preserveQueuePosition && queueRef.current) returnPositionRef.current = queueRef.current.scrollTop;
+          onOpenConversation(row.phone, anchor);
+        }}>
           {isSpanish ? 'Abrir conversación' : 'Abrir conversa'}
         </button>}
         {!row.hasConversation && group === 'followUp' && onGoToCrm && <button type="button" className={labelButton} onClick={onGoToCrm}>Abrir CRM</button>}
@@ -123,7 +147,7 @@ export function AtendimentoToday({ isSpanish, onClose, onOpenConversation, onGoT
     </li>;
   };
   return (
-    <section aria-label={isSpanish ? 'Hoy en Atención' : 'Hoje no Atendimento'} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+    <section ref={queueRef} aria-label={isSpanish ? 'Hoy en Atención' : 'Hoje no Atendimento'} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <header className={`sticky top-0 z-10 border-b border-slate-800 bg-[#111b21] p-3 ${mobileRefresh ? 'max-lg:bg-[#0b1425]' : ''}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           {!mobileRefresh && <button type="button" onClick={onClose} className="flex items-center gap-1 text-xs font-semibold text-slate-300">
