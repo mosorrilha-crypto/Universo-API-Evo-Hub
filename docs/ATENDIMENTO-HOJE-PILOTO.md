@@ -45,3 +45,11 @@ o entitlement existente `booking.calendar`.
 Compilação e semântica da migration podem ser testadas com o script
 `scripts/validation/atendimentoTodayPilot.mjs` usando PGlite 0.3.x num
 diretório temporário. Informe `PGLITE_MODULE` como URL do módulo.
+
+## Prévia móvel na sessão de gerência
+
+- Em uma empresa com o Hoje ativo, inclua seu ID em `ATENDIMENTO_MOBILE_PREVIEW_TENANT_IDS` apenas para o ensaio. Deixe `ATENDIMENTO_MOBILE_TENANT_IDS` vazio para a equipe continuar no visual anterior.
+- No celular, entre com conta de gerência e abra **Atendimento → Hoje → Testar visual móvel**. O controle não aparece para operadores, outras empresas nem no desktop de tela larga com mouse. A preferência só vale naquela aba e naquela empresa; **Voltar ao visual anterior**, recarregar ou trocar de empresa encerra a prévia.
+- Confira **Hoje → Conversas → contato de teste**. Com o teclado aberto, o campo e o botão de enviar devem estar acessíveis e os atalhos não devem cobrir a digitação. Ao fechar, confira o atalho e a opção de retorno. Não é necessário enviar mensagem para validar o teclado; se testar entrega, use apenas um número autorizado.
+- Valide os avisos do Android separadamente. A prévia não ativa notificações, não envia mensagens, não grava preferências no banco e não introduz polling.
+- Só depois do aceite no aparelho vale decidir liberar o visual para a equipe. Remover o ID da configuração de prévia esconde a opção de gerência no próximo acesso.

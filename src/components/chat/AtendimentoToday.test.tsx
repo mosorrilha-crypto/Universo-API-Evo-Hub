@@ -44,6 +44,24 @@ describe('Hoje no Atendimento: pendências antigas e resolução', () => {
     expect(screen.queryByRole('button', { name: 'Ver mais pendências' })).toBeNull();
   });
 
+  it('only shows the session preview when allowed, toggling without another fetch', async () => {
+    mockFetch.mockImplementation(async () => json(initial));
+    const toggle = vi.fn();
+    const close = vi.fn();
+    const { rerender } = render(<AtendimentoToday isSpanish={false} onClose={close} />);
+    await screen.findByText(recent.name);
+    expect(screen.queryByRole('button', { name: 'Testar visual móvel' })).toBeNull();
+    rerender(<AtendimentoToday isSpanish={false} onClose={close} onToggleMobilePreview={toggle} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Testar visual móvel' }));
+    expect(toggle).toHaveBeenCalledTimes(1);
+    rerender(<AtendimentoToday isSpanish={false} onClose={close} mobileRefresh onToggleMobilePreview={toggle} />);
+    const exit = screen.getByRole('button', { name: 'Voltar ao visual anterior' });
+    expect(exit.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(exit);
+    expect(toggle).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   it('removes only the resolved case after explicit confirmation', async () => {
     mockFetch.mockImplementation(async input => input === resolvePath ? json({ resolved: true }) : json(initial));
     mount();

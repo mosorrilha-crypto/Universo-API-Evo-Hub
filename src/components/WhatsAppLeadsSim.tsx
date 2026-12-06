@@ -1451,14 +1451,22 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   // usadas uma vez e esquecidas, não no dia a dia — ficam atrás deste
   // menu; só o que o operador mexe com frequência (status do agente,
   // escalonamentos, novo lead) continua sempre visível.
-  const [atendimentoFlags, setAtendimentoFlags] = useState<{ tenantId: string; today: boolean; mobile: boolean } | null>(null);
+  const [atendimentoFlags, setAtendimentoFlags] = useState<{ tenantId: string; today: boolean; mobile: boolean; allowMobilePreview: boolean } | null>(null);
   const atendimentoTodayEnabled = atendimentoFlags?.tenantId === activeTenant.id && atendimentoFlags.today;
   const atendimentoMobileEnabled = atendimentoFlags?.tenantId === activeTenant.id && atendimentoFlags.mobile;
+  const canPreviewOnThisSession = !atendimentoMobileEnabled && atendimentoFlags?.tenantId === activeTenant.id &&
+    atendimentoFlags.allowMobilePreview;
+  // Intentionally ephemeral, never stored or sent to the backend.
+  const [previewTenantId, setPreviewTenantId] = useState<string | null>(null);
+  const mobilePreviewActive = canPreviewOnThisSession && previewTenantId === activeTenant.id;
   const [atendimentoTodayOpen, setAtendimentoTodayOpen] = useState(false);
   const [todayThreadAnchor, setTodayThreadAnchor] = useState<(TodayResolutionAnchor & { tenantId: string }) | null>(null);
   const [composerFocused, setComposerFocused] = useState(false);
   const [followUpContact, setFollowUpContact] = useState<{ phone: string; name: string; tenantId: string } | null>(null);
-  const { mobile: modernMobile, keyboardOpen: modernKeyboardOpen } = useAtendimentoMobileChat(atendimentoTodayEnabled && atendimentoMobileEnabled, mobileThreadOpen, composerFocused);
+  const isModernRequested = Boolean(atendimentoTodayEnabled && (atendimentoMobileEnabled || mobilePreviewActive));
+  const { mobile: mobileCandidate, keyboardOpen: modernKeyboardOpen } = useAtendimentoMobileChat(
+    Boolean(atendimentoTodayEnabled && (isModernRequested || canPreviewOnThisSession)), isModernRequested && mobileThreadOpen, composerFocused);
+  const modernMobile = mobileCandidate && isModernRequested;
   const showingToday = atendimentoTodayEnabled && atendimentoTodayOpen;
   const [isToolbarSettingsOpen, setIsToolbarSettingsOpen] = useState(false);
 
@@ -1919,6 +1927,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
     setLeads([]);
 
     setAtendimentoFlags(null);
+    setPreviewTenantId(null);
     setAtendimentoTodayOpen(false);
     setTodayThreadAnchor(null);
     setFollowUpContact(null);
@@ -1970,7 +1979,8 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
         const data = await response.json();
         if (!valid()) return;
         if (scope === 'active' && offset === 0 && !legacyLabel) {
-          setAtendimentoFlags({ tenantId: requestTenantId, today: data.todayEnabled === true, mobile: data.todayMobileEnabled === true });
+          setAtendimentoFlags({ tenantId: requestTenantId, today: data.todayEnabled === true, mobile: data.todayMobileEnabled === true,
+            allowMobilePreview: data.todayMobilePreviewAllowed === true });
         }
         const realConversations: { phone: string; name?: string; messages?: ChatMessage[]; lastMessageId?: string; lastMessageSender?: ChatMessage['sender']; updatedAt: string; geoRestriction?: { detectedAt: string; country: string; reason: string }; labels?: string[]; archivedAt?: string; pinnedAt?: string; muted?: boolean; manuallyUnread?: boolean; aiBlockedAt?: string; adHeadline?: string; adGreetingMatchedAt?: string; unreadCount: number; lastLeadMessageAt?: string; phoneNumberId?: string | null }[] = data.conversations || [];
         const ids = realConversations.map((conv) => 'real-' + conv.phone);
@@ -5136,6 +5146,8 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
             </button>
           )}
           {showingToday && <AtendimentoToday isSpanish={isSpanish} mobileRefresh={modernMobile}
+            onToggleMobilePreview={canPreviewOnThisSession && mobileCandidate ? () =>
+              setPreviewTenantId(current => current === activeTenant.id ? null : activeTenant.id) : undefined}
             onClose={() => setAtendimentoTodayOpen(false)}
             onOpenConversation={onOpenTodayConversation ? (phone, anchor) => {
               setTodayThreadAnchor(anchor ? { ...anchor, tenantId: activeTenant.id } : null);

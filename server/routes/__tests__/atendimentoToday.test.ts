@@ -3,7 +3,7 @@ import type { Server } from 'node:http';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createAtendimentoTodayRouter } from '../atendimentoToday';
 import type { AuthenticatedRequest } from '../../middleware/auth';
-import { isAtendimentoMobileEnabled } from '../../services/atendimentoToday';
+import { canPreviewAtendimentoMobile, isAtendimentoMobileEnabled } from '../../services/atendimentoToday';
 import { getDb } from '../../services/db';
 import { isAgendaModuleEnabledForCurrentTenant } from '../../services/agendaModuleAccess';
 
@@ -102,6 +102,22 @@ describe('Pendências antigas e resolução', () => {
     vi.stubEnv('ATENDIMENTO_MOBILE_TENANT_IDS', `${PILOT},${OTHER}`);
     expect(isAtendimentoMobileEnabled(PILOT)).toBe(true);
     expect(isAtendimentoMobileEnabled(OTHER)).toBe(false);
+  });
+
+  it('offers a separate preview only to management of the enabled pilot', () => {
+    vi.stubEnv('ATENDIMENTO_TODAY_TENANT_IDS', PILOT);
+    vi.stubEnv('ATENDIMENTO_MOBILE_TENANT_IDS', '');
+    vi.stubEnv('ATENDIMENTO_MOBILE_PREVIEW_TENANT_IDS', '');
+    expect(canPreviewAtendimentoMobile(PILOT, 'manager')).toBe(false);
+    vi.stubEnv('ATENDIMENTO_MOBILE_PREVIEW_TENANT_IDS', `${PILOT},${OTHER}`);
+    expect(canPreviewAtendimentoMobile(PILOT, 'manager')).toBe(true);
+    expect(canPreviewAtendimentoMobile(PILOT, 'saas_admin')).toBe(true);
+    expect(canPreviewAtendimentoMobile(PILOT, 'operator')).toBe(false);
+    expect(canPreviewAtendimentoMobile(PILOT, undefined)).toBe(false);
+    expect(canPreviewAtendimentoMobile(OTHER, 'manager')).toBe(false);
+    expect(isAtendimentoMobileEnabled(PILOT)).toBe(false);
+    vi.stubEnv('ATENDIMENTO_MOBILE_TENANT_IDS', PILOT);
+    expect(canPreviewAtendimentoMobile(PILOT, 'manager')).toBe(false);
   });
 
   it('returns an opaque cursor even on an empty candidate window and preserves microseconds across pages', async () => {

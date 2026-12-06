@@ -24,11 +24,12 @@ interface Props {
   onClose: () => void;
   onOpenConversation?: (phone: string, anchor?: TodayResolutionAnchor) => void;
   mobileRefresh?: boolean;
+  onToggleMobilePreview?: () => void;
   onGoToAgenda?: () => void;
   onGoToCrm?: () => void;
 }
 
-export function AtendimentoToday({ isSpanish, onClose, onOpenConversation, onGoToAgenda, onGoToCrm, mobileRefresh }: Props) {
+export function AtendimentoToday({ isSpanish, onClose, onOpenConversation, onGoToAgenda, onGoToCrm, mobileRefresh, onToggleMobilePreview }: Props) {
   const [revision, setRevision] = useState(0);
   const [older, setOlder] = useState<TodayOlderPage | null>(null);
   const [olderStatus, setOlderStatus] = useState<'idle' | 'loading' | 'error'>('idle');
@@ -137,6 +138,17 @@ export function AtendimentoToday({ isSpanish, onClose, onOpenConversation, onGoT
         <p className="mt-1 text-xs text-slate-400">{isSpanish
           ? 'Revisá antes de actuar. Nada se envía ni se agenda solo.'
           : 'Revise antes de agir. Nada é enviado ou agendado automaticamente.'}</p>
+        {onToggleMobilePreview && <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button type="button" aria-pressed={Boolean(mobileRefresh)} onClick={onToggleMobilePreview}
+            className={labelButton + ' min-h-11'}>
+            {mobileRefresh
+              ? (isSpanish ? 'Volver al diseño anterior' : 'Voltar ao visual anterior')
+              : (isSpanish ? 'Probar el diseño móvil' : 'Testar visual móvel')}
+          </button>
+          <span className="text-xs text-slate-400">
+            {isSpanish ? 'Solo en esta pestaña. Se desactiva al recargar.' : 'Só nesta aba. Desativa ao recarregar.'}
+          </span>
+        </div>}
         {snapshot && <p className="mt-1 text-[10px] text-slate-400">{isSpanish ? 'Actualizado: ' : 'Atualizado: '}{format(snapshot.generatedAt)}</p>}
       </header>
       {status === 'loading' && <p role="status" className="p-3 text-xs text-slate-300">{isSpanish ? 'Cargando pendientes…' : 'Carregando pendências…'}</p>}
