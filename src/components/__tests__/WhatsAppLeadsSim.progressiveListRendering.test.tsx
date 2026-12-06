@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Regression: fetching, not just rendering, is paged.
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WhatsAppLeadsSim } from '../WhatsAppLeadsSim';
 import { emptyKnowledgeBase } from '../AgentKnowledgeBase';
@@ -21,18 +21,23 @@ let leadListRowRenderedIds: Set<string>;
 let todayEnabled = false;
 let mobilePreviewAllowed = false;
 vi.mock('../chat/LeadListRow', () => ({
-  LeadListRow: (props: { lead: { id: string; name: string } }) => {
+  LeadListRow: (props: { lead: { id: string; name: string }; onSelect: () => void }) => {
     leadListRowRenderedIds.add(props.lead.id);
-    return React.createElement('div', { 'data-lead-id': props.lead.id }, props.lead.name);
+    return React.createElement('button', { 'data-lead-id': props.lead.id, onClick: props.onSelect }, props.lead.name);
   },
 }));
 
 vi.mock('../../lib/apiClient', () => ({
   apiFetch: vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
+    if (url === '/api/atendimento/today/older') {
+      return jsonResponse({ items: [{ id: 'older', phone: '595984000001', name: 'Contato mais antigo',
+        responsible: null, at: '2026-12-02T08:00:00Z', reason: 'customer_question', hasConversation: true }],
+        nextCursor: null, lookbackDays: 7 });
+    }
     if (url === '/api/atendimento/today') {
       return jsonResponse({ generatedAt: '2026-12-05T10:00:00Z', bookingsAvailable: true,
-        reply: [{ id: 'reply', phone: '59598400149', name: 'Contato da fila Hoje', responsible: 'Monique',
+        reply: [{ id: 'reply', phone: '595984000001', name: 'Contato da fila Hoje', responsible: 'Monique',
           at: '2026-12-05T08:00:00Z', reason: 'price_question', hasConversation: true }],
         followUp: [],
         booking: [{ id: 'book', phone: '59598400123', name: 'Reserva do piloto', responsible: null,
@@ -173,6 +178,75 @@ describe('WhatsAppLeadsSim — carregamento progressivo da lista de conversas', 
     }
   });
 
+  it('preserva a busca, a posição e os cartões carregados ao voltar de uma conversa na prévia móvel', async () => {
+    leadListRowRenderedIds = new Set();
+    todayEnabled = true;
+    mobilePreviewAllowed = true;
+    const previous = window.matchMedia;
+    window.matchMedia = (query: string) => ({
+      matches: query.includes('max-width: 1023px'), media: query,
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    } as unknown as MediaQueryList);
+
+    function Harness() {
+      const [request, setRequest] = React.useState<{ phone: string; id: number }>();
+      return <AppPreferencesProvider>
+        <WhatsAppLeadsSim onSaveTranscript={vi.fn()} activeTenant={INITIAL_TENANTS[0]} knowledgeBase={emptyKnowledgeBase}
+          openLeadPhone={request?.phone} openLeadRequestId={request?.id}
+          onOpenTodayConversation={phone => setRequest({ phone, id: 1 })} />
+      </AppPreferencesProvider>;
+    }
+
+    try {
+      const { container } = render(<Harness />);
+      fireEvent.click(await screen.findByRole('button', { name: /^(Hoje|Hoy)$/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /Testar visual móvel|Probar el diseño móvil/ }));
+      const nav = screen.getByRole('navigation', { name: /Visão do atendimento|Vista de atención/ });
+      const openConversations = () => fireEvent.click(within(nav).getByRole('button', { name: /^(Conversas|Conversaciones)$/ }));
+      const back = () => fireEvent.click(screen.getByTitle(/voltar.*lista|volver.*lista/i));
+      openConversations();
+
+      const search = screen.getByPlaceholderText(/buscar|pesquisar/i) as HTMLInputElement;
+      fireEvent.change(search, { target: { value: 'Lead 00' } });
+      await waitFor(() => expect(apiFetch).toHaveBeenCalledWith(expect.stringContaining('q=Lead+00')));
+      const filter = screen.getByTitle(/^(Filtrar conversas|Filtrar conversaciones)$/);
+      fireEvent.click(filter);
+      fireEvent.click(screen.getByTitle(/^(Contatos com mensagem|Contactos con mensaje).*24h/));
+      await waitFor(() => expect(apiFetch).toHaveBeenCalledWith(expect.stringContaining('filter=window_open')));
+      const list = container.querySelector('.overflow-y-auto.divide-y') as HTMLElement;
+      Object.defineProperty(list, 'scrollHeight', { value: 1000, configurable: true });
+      Object.defineProperty(list, 'clientHeight', { value: 500, configurable: true });
+      list.scrollTop = 165;
+      fireEvent.click(within(list).getByRole('button', { name: 'Lead 001' }));
+      list.scrollTop = 0; // Simula o reset de um scroller ocultado pelo navegador.
+      back();
+      expect(search.value).toBe('Lead 00');
+      expect(list.scrollTop).toBe(165);
+      expect(filter.classList.contains('is-active')).toBe(true);
+
+      fireEvent.click(within(nav).getByRole('button', { name: /^(Hoje|Hoy)$/ }));
+      const today = screen.getByRole('region', { name: /Hoje no Atendimento|Hoy en Atención/ });
+      expect(await within(today).findByText(/possível dúvida de preço|posible consulta de precio/)).toBeTruthy();
+      expect(within(today).getByText(/falta confirmar o sinal|falta confirmar la seña/i)).toBeTruthy();
+      fireEvent.click(within(today).getByRole('button', { name: /Carregar pendências antigas|Cargar pendientes anteriores/ }));
+      const older = within(today).getByRole('region', { name: /Pendências antigas|Pendientes anteriores/ });
+      expect(await within(older).findByText(/Aguardando sua resposta|Espera tu respuesta/)).toBeTruthy();
+      today.scrollTop = 255;
+      fireEvent.click(within(older).getByRole('button', { name: /Abrir conversa/ }));
+      today.scrollTop = 0;
+      back();
+      expect(today.scrollTop).toBe(255);
+      expect(within(older).getByText('Contato mais antigo')).toBeTruthy();
+      expect(vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/atendimento/today')).toHaveLength(2);
+      expect(vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/atendimento/today/older')).toHaveLength(1);
+      openConversations();
+      expect(search.value).toBe('Lead 00');
+      expect(filter.classList.contains('is-active')).toBe(true);
+    } finally {
+      window.matchMedia = previous;
+    }
+  });
+
   it('loads Hoje only after its Atendimento button is opened and links the exact contact', async () => {
     leadListRowRenderedIds = new Set();
     todayEnabled = true;
@@ -191,7 +265,7 @@ describe('WhatsAppLeadsSim — carregamento progressivo da lista de conversas', 
     fireEvent.click(screen.getByRole('button', { name: /Atualizar Hoje|Actualizar Hoy/ }));
     await waitFor(() => expect(todayRequests()).toHaveLength(2));
     fireEvent.click(await screen.findByRole('button', { name: /Abrir conversa/ }));
-    expect(onOpenTodayConversation).toHaveBeenCalledExactlyOnceWith('59598400149');
+    expect(onOpenTodayConversation).toHaveBeenCalledExactlyOnceWith('595984000001');
     expect(screen.queryByText('Contato da fila Hoje')).toBeNull();
     expect(todayRequests().every(([, options]) => !options?.method)).toBe(true);
   });

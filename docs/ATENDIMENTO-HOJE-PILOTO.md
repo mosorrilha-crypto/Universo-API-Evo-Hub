@@ -53,3 +53,5 @@ diretório temporário. Informe `PGLITE_MODULE` como URL do módulo.
 - Confira **Hoje → Conversas → contato de teste**. Com o teclado aberto, o campo e o botão de enviar devem estar acessíveis e os atalhos não devem cobrir a digitação. Ao fechar, confira o atalho e a opção de retorno. Não é necessário enviar mensagem para validar o teclado; se testar entrega, use apenas um número autorizado.
 - Valide os avisos do Android separadamente. A prévia não ativa notificações, não envia mensagens, não grava preferências no banco e não introduz polling.
 - Só depois do aceite no aparelho vale decidir liberar o visual para a equipe. Remover o ID da configuração de prévia esconde a opção de gerência no próximo acesso.
+
+Na prévia móvel da gerência, abra uma conversa depois de buscar, filtrar e rolar a lista. Ao voltar, confira a posição e os filtros. Faça o mesmo em **Hoje** com **Pendências antigas** carregadas: o retorno mantém os cartões e não consulta a fila novamente. Use **Atualizar Hoje** quando precisar refazer a revisão. Os motivos nos cartões deixam claro quando ainda se trata de uma sugestão ou de sinal não confirmado.
