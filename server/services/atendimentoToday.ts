@@ -31,3 +31,67 @@ export async function readAtendimentoToday(tenantId: string, bookingsAvailable: 
     },
   };
 }
+
+const OLDER_LOOKBACK_DAYS = 7;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CURSOR_TIME_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+type OlderCursor = { updatedAt: string; conversationId: string };
+
+export function isAtendimentoConversationId(value: unknown): value is string {
+  return typeof value === 'string' && UUID_PATTERN.test(value);
+}
+
+export function isAtendimentoAnchor(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 512 &&
+    value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value);
+}
+
+function isOlderCursor(value: unknown): value is OlderCursor {
+  if (!value || typeof value !== 'object') return false;
+  const { updatedAt, conversationId } = value as Partial<OlderCursor>;
+  return typeof updatedAt === 'string' && CURSOR_TIME_PATTERN.test(updatedAt) &&
+    Number.isFinite(Date.parse(updatedAt)) && isAtendimentoConversationId(conversationId);
+}
+
+export function parseAtendimentoOlderCursor(value: unknown): OlderCursor | null | undefined {
+  if (value === undefined) return null;
+  if (typeof value !== 'string' || value.length > 180 || !/^[A-Za-z0-9_-]+$/.test(value)) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+    return isOlderCursor(parsed) ? { updatedAt: parsed.updatedAt, conversationId: parsed.conversationId } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function readAtendimentoOlderPending(tenantId: string, cursor: OlderCursor | null) {
+  const { data, error } = await getDb().rpc('atendimento_older_pending', {
+    p_tenant: tenantId, p_cursor_time: cursor?.updatedAt ?? null, p_cursor_id: cursor?.conversationId ?? null,
+  });
+  if (error) throw error;
+  const page = data as { items?: AtendimentoTodaySnapshot['reply']; next?: OlderCursor | null } | null;
+  if (!page || !Array.isArray(page.items) || page.items.length > SECTION_LIMIT ||
+      (page.next !== null && !isOlderCursor(page.next))) {
+    throw new Error('Não foi possível consultar pendências antigas.');
+  }
+  return {
+    items: page.items,
+    nextCursor: page.next ? Buffer.from(JSON.stringify(page.next), 'utf8').toString('base64url') : null,
+    lookbackDays: OLDER_LOOKBACK_DAYS,
+  };
+}
+
+export async function resolveAtendimentoPending(tenantId: string, conversationId: string, anchorMessageId: string): Promise<boolean> {
+  const { data, error } = await getDb().rpc('atendimento_resolve_pending', {
+    p_tenant: tenantId, p_conversation: conversationId, p_anchor: anchorMessageId,
+  });
+  if (error) throw error;
+  if (typeof data !== 'boolean') throw new Error('Não foi possível resolver esta pendência.');
+  return data;
+}
+
+export function isAtendimentoMobileEnabled(tenantId: string): boolean {
+  return isAtendimentoTodayEnabled(tenantId) &&
+    (process.env.ATENDIMENTO_MOBILE_TENANT_IDS ?? '').split(',').some(id => id.trim() === tenantId);
+}

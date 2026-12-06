@@ -1,6 +1,10 @@
 import type { FinanceDataStatus } from './financial/FinanceDashboard';
 import { financeContactKey } from '../lib/financeDashboard';
 import { AtendimentoToday } from './chat/AtendimentoToday';
+import { ResolveTodayCase } from './chat/ResolveTodayCase';
+import { ManualFollowUp } from './owner-panel/ManualFollowUp';
+import type { TodayResolutionAnchor } from '../lib/atendimentoToday';
+import { useAtendimentoMobileChat } from '../hooks/useAtendimentoMobileChat';
 import { AiReadinessBadge } from './chat/AiReadinessBadge';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { LeadInfo, TranscriptionResult, SavedTranscriptItem, ChatMessage, FullConversationAnalysis, AgentKnowledgeBase, Tenant, type ActiveTab, type ContactAgentContext, type ContactJourneyEvent, type EscalationInfo, type FinancialTransaction, type PaymentMethod, type PaymentStatus } from '../types';
@@ -1447,8 +1451,14 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   // usadas uma vez e esquecidas, não no dia a dia — ficam atrás deste
   // menu; só o que o operador mexe com frequência (status do agente,
   // escalonamentos, novo lead) continua sempre visível.
-  const [atendimentoTodayEnabled, setAtendimentoTodayEnabled] = useState(false);
+  const [atendimentoFlags, setAtendimentoFlags] = useState<{ tenantId: string; today: boolean; mobile: boolean } | null>(null);
+  const atendimentoTodayEnabled = atendimentoFlags?.tenantId === activeTenant.id && atendimentoFlags.today;
+  const atendimentoMobileEnabled = atendimentoFlags?.tenantId === activeTenant.id && atendimentoFlags.mobile;
   const [atendimentoTodayOpen, setAtendimentoTodayOpen] = useState(false);
+  const [todayThreadAnchor, setTodayThreadAnchor] = useState<(TodayResolutionAnchor & { tenantId: string }) | null>(null);
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [followUpContact, setFollowUpContact] = useState<{ phone: string; name: string; tenantId: string } | null>(null);
+  const { mobile: modernMobile, keyboardOpen: modernKeyboardOpen } = useAtendimentoMobileChat(atendimentoTodayEnabled && atendimentoMobileEnabled, mobileThreadOpen, composerFocused);
   const showingToday = atendimentoTodayEnabled && atendimentoTodayOpen;
   const [isToolbarSettingsOpen, setIsToolbarSettingsOpen] = useState(false);
 
@@ -1908,8 +1918,11 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
     // mostrar a lista do tenant anterior.
     setLeads([]);
 
-    setAtendimentoTodayEnabled(false);
+    setAtendimentoFlags(null);
     setAtendimentoTodayOpen(false);
+    setTodayThreadAnchor(null);
+    setFollowUpContact(null);
+    setComposerFocused(false);
     setActiveListPage(emptyListPage());
     setArchivedListPage(emptyListPage());
     setListLoading(false);
@@ -1956,7 +1969,9 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
         if (!response.ok || !valid()) return;
         const data = await response.json();
         if (!valid()) return;
-        if (scope === 'active' && offset === 0) setAtendimentoTodayEnabled(data.todayEnabled === true);
+        if (scope === 'active' && offset === 0 && !legacyLabel) {
+          setAtendimentoFlags({ tenantId: requestTenantId, today: data.todayEnabled === true, mobile: data.todayMobileEnabled === true });
+        }
         const realConversations: { phone: string; name?: string; messages?: ChatMessage[]; lastMessageId?: string; lastMessageSender?: ChatMessage['sender']; updatedAt: string; geoRestriction?: { detectedAt: string; country: string; reason: string }; labels?: string[]; archivedAt?: string; pinnedAt?: string; muted?: boolean; manuallyUnread?: boolean; aiBlockedAt?: string; adHeadline?: string; adGreetingMatchedAt?: string; unreadCount: number; lastLeadMessageAt?: string; phoneNumberId?: string | null }[] = data.conversations || [];
         const ids = realConversations.map((conv) => 'real-' + conv.phone);
         const nextOffset: number | null = typeof data.nextOffset === 'number' ? data.nextOffset : null;
@@ -2391,6 +2406,8 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   };
 
   const selectedLead = leads.find((l) => l.id === activeLeadId) || leads[0];
+  const threadResolutionAnchor = atendimentoTodayEnabled && todayThreadAnchor?.tenantId === activeTenant.id &&
+    todayThreadAnchor.phone === selectedLead?.phone ? todayThreadAnchor : null;
 
   const refreshContactContext = React.useCallback(async (clearPrevious = true) => {
     const phone = selectedLead?.phone;
@@ -4950,12 +4967,13 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
           edge em qualquer largura). Removidas — a shell fica sempre
           `border-0 rounded-none shadow-none`, igual ao mobile, agora
           também em desktop. */}
-      <div className="atendimento-chat-shell relative bg-[#111b21] border-0 rounded-none shadow-none overflow-hidden grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-[560px] lg:min-h-0">
+      <div className={`atendimento-chat-shell relative border-0 rounded-none shadow-none overflow-hidden grid grid-cols-1 lg:grid-cols-12 flex-1 ${modernMobile ? 'min-h-0 bg-[#0b1425]' : 'bg-[#111b21] min-h-[560px] lg:min-h-0'}`}
+        data-mobile-pilot={modernMobile ? 'true' : undefined} data-composer-keyboard={modernKeyboardOpen ? 'open' : undefined}>
 
         {/* ========================================== */}
         {/* COLUMN 1: Fila de conversas — 3/12 quando o painel auxiliar está fechado */}
         {/* ========================================== */}
-        <div className={`atendimento-queue border-r border-slate-800/35 bg-[#111b21] ${mobileThreadOpen ? 'hidden' : 'flex'} lg:flex flex-col min-h-0 ${
+        <div className={`atendimento-queue border-r border-slate-800/35 ${modernMobile ? 'bg-[#0b1425]' : 'bg-[#111b21]'} ${mobileThreadOpen ? 'hidden' : 'flex'} lg:flex flex-col min-h-0 ${
           showRightPanel ? 'lg:col-span-3' : 'lg:col-span-3'
         }`}>
           
@@ -5102,7 +5120,13 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
               em vez de um overlay à parte — a barra inferior nunca muda de
               lugar/comportamento, porque nunca deixa de ser a mesma árvore
               de componente. */}
-          {atendimentoTodayEnabled && !showingToday && (
+          {modernMobile && <nav aria-label={isSpanish ? 'Vista de atención' : 'Visão do atendimento'} className="grid shrink-0 grid-cols-2 gap-1 border-b border-slate-700/80 bg-[#0b1425] p-1.5">
+            {[{ today: false, label: isSpanish ? 'Conversaciones' : 'Conversas' }, { today: true, label: isSpanish ? 'Hoy' : 'Hoje' }].map(view => <button
+              key={view.label} type="button" aria-pressed={showingToday === view.today && !isToolbarSettingsOpen}
+              onClick={() => { setIsToolbarSettingsOpen(false); setIsUpcomingEventsPanelOpen(false); setAtendimentoTodayOpen(view.today); }}
+              className={`min-h-11 rounded-md px-2 text-sm font-semibold ${showingToday === view.today && !isToolbarSettingsOpen ? 'bg-[#16263d] text-emerald-200' : 'text-slate-200'}`}>{view.label}</button>)}
+          </nav>}
+          {atendimentoTodayEnabled && !showingToday && !modernMobile && (
             <button type="button" onClick={() => {
               setIsToolbarSettingsOpen(false); setIsUpcomingEventsPanelOpen(false);
               setAtendimentoTodayOpen(true);
@@ -5111,9 +5135,13 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
               {isSpanish ? 'Hoy' : 'Hoje'}
             </button>
           )}
-          {showingToday && <AtendimentoToday isSpanish={isSpanish}
+          {showingToday && <AtendimentoToday isSpanish={isSpanish} mobileRefresh={modernMobile}
             onClose={() => setAtendimentoTodayOpen(false)}
-            onOpenConversation={onOpenTodayConversation ? phone => { setAtendimentoTodayOpen(false); onOpenTodayConversation(phone); } : undefined}
+            onOpenConversation={onOpenTodayConversation ? (phone, anchor) => {
+              setTodayThreadAnchor(anchor ? { ...anchor, tenantId: activeTenant.id } : null);
+              setAtendimentoTodayOpen(false);
+              onOpenTodayConversation(phone);
+            } : undefined}
             onGoToAgenda={onGoToAgenda ? () => { setAtendimentoTodayOpen(false); onGoToAgenda(); } : undefined}
             onGoToCrm={onGoToCrm ? () => { setAtendimentoTodayOpen(false); onGoToCrm(); } : undefined}
           />}
@@ -5482,14 +5510,14 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                 "Ferramentas"/"Agenda" sempre que um desses overlays abria,
                 em vez de só quando nenhum dos dois está aberto (mesma regra
                 que já vale pros outros 3 itens desta barra). */}
-            <button
+            {!modernMobile && <button
               type="button"
               onClick={() => { setAtendimentoTodayOpen(false); setSearchQuery(''); setActiveTabFilter('all'); setIsToolbarSettingsOpen(false); setIsUpcomingEventsPanelOpen(false); }}
               className={`atendimento-bottom-nav__item${!showingToday && !isToolbarSettingsOpen && !isUpcomingEventsPanelOpen ? ' is-active' : ''}`}
             >
               <MessageCircle className="w-6 h-6" />
               <span>{t('conversations')}</span>
-            </button>
+            </button>}
             <button
               type="button"
               onClick={onGoToEscalations}
@@ -5533,7 +5561,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
         {/* ========================================== */}
         {/* COLUMN 2: Conversa principal com rascunho revisável da IA */}
         {/* ========================================== */}
-        <div className={`atendimento-thread ${mobileThreadOpen ? 'flex' : 'hidden'} lg:flex flex-col min-h-0 bg-[#0b141a] relative ${
+        <div className={`atendimento-thread ${mobileThreadOpen ? 'flex' : 'hidden'} lg:flex flex-col min-h-0 ${modernMobile ? 'bg-[#08111f]' : 'bg-[#0b141a]'} relative ${
           showRightPanel ? 'lg:col-span-6' : 'lg:col-span-9'
         }`}>
           {selectedLead ? (
@@ -5554,7 +5582,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                   antes ("unifica a cor do cabeçalho", pedido direto,
                   01/09/2026). A borda que fechava esse cabeçalho desceu pro
                   final da fileira de etiquetas. */}
-              <div className="px-3 py-2.5 bg-[#202c33] flex items-center justify-between gap-2 z-10 shadow-none" style={{ paddingTop: 'calc(0.625rem + env(safe-area-inset-top))' }}>
+              <div className={`shrink-0 px-3 py-2.5 ${modernMobile ? 'bg-[#0f1c30]' : 'bg-[#202c33]'} flex items-center justify-between gap-2 z-10 shadow-none`} style={{ paddingTop: 'calc(0.625rem + env(safe-area-inset-top))' }}>
                 {/* min-w-0 é o que deixa esta metade encolher/truncar de
                     verdade — sem isso, um nome de lead comprido (achado ao
                     vivo: nome tipo e-mail sem espaço nenhum pra quebrar,
@@ -5908,7 +5936,19 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                               vermelho pras ações sensíveis). */}
                           <div className="mobile-header-context-menu absolute right-0 top-10 z-50 w-52 bg-[#233138] border border-slate-700 rounded-xl shadow-2xl overflow-hidden text-xs origin-top-right animate-pop-in">
                           <div className="no-scrollbar max-h-[70vh] overflow-y-auto">
-                            {(selectedLead as any)?.isReal && !paymentAppointment && (
+                            {threadResolutionAnchor && <div className="px-2 py-1" key={threadResolutionAnchor.anchorMessageId}>
+                              <ResolveTodayCase anchor={threadResolutionAnchor} isSpanish={isSpanish} onResolved={() => {
+                                setTodayThreadAnchor(null);
+                                setIsHeaderMenuOpen(false);
+                                onToast?.(isSpanish ? 'Marcado como resuelto.' : 'Marcado como resolvido.');
+                              }} />
+                            </div>}
+                            {modernMobile && onGoToCrm && (selectedLead as any)?.isReal && !modernKeyboardOpen && !!onGoToAgenda && !paymentAppointment && <button
+                              type="button" className="w-full flex items-center gap-2.5 px-3 py-2 text-slate-200 hover:bg-slate-700/60"
+                              onClick={() => { setFollowUpContact({ phone: selectedLead.phone, name: selectedLead.name, tenantId: activeTenant.id }); setIsHeaderMenuOpen(false); }}>
+                              <Clock className="h-3.5 w-3.5" />{isSpanish ? 'Marcar seguimiento' : 'Marcar retorno'}
+                            </button>}
+                            {(selectedLead as any)?.isReal && !paymentAppointment && !modernMobile && (
                               <button
                                 onClick={() => { setIsHeaderMenuOpen(false); setIsManualAppointmentModalOpen(true); }}
                                 className="w-full flex items-center gap-2.5 px-3 py-2 text-slate-200 hover:bg-slate-700/60 transition-colors cursor-pointer"
@@ -6665,7 +6705,17 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                   barra de gestos do iOS/Android por baixo da caixa de
                   texto/mic. paddingBottom: env(safe-area-inset-bottom)
                   resolve pra 0 fora desse contexto. */}
-              <div className="p-2 space-y-1.5" style={{ paddingBottom: 'calc(0.5rem + env(safe-area-inset-bottom))' }}>
+              <div className="shrink-0 p-2 space-y-1.5" style={{ paddingBottom: modernKeyboardOpen ? '0.5rem' : 'calc(0.5rem + env(safe-area-inset-bottom))' }}>
+                {modernMobile && !modernKeyboardOpen && (selectedLead as any)?.isReal && ((onGoToAgenda && !paymentAppointment) || onGoToCrm) &&
+                  <div className="flex justify-end">
+                    {onGoToAgenda && !paymentAppointment
+                      ? <button type="button" className="min-h-10 rounded-lg bg-[#172841] px-3 text-xs font-semibold text-emerald-200" onClick={() => setIsManualAppointmentModalOpen(true)}>
+                        Agendar</button>
+                      : <button type="button" className="min-h-10 rounded-lg bg-[#172841] px-3 text-xs font-semibold text-emerald-200"
+                        onClick={() => setFollowUpContact({ phone: selectedLead.phone, name: selectedLead.name, tenantId: activeTenant.id })}>
+                        {isSpanish ? 'Marcar seguimiento' : 'Marcar retorno'}</button>}
+                  </div>}
+
 
                 {!(selectedLead as any)?.isReal && (
                   <div className="flex items-center justify-between text-xs px-1">
@@ -6976,7 +7026,8 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                           handleSendTextMessage();
                         }
                       }}
-                      onFocus={handleComposerFirstFocus}
+                      onFocus={() => { if (modernMobile) setComposerFocused(true); handleComposerFirstFocus(); }}
+                      onBlur={() => { if (modernMobile) setComposerFocused(false); }}
                       className="atendimento-composer-textarea flex-1 min-w-0 bg-transparent text-sm text-[#e9edef] placeholder-slate-400 py-2.5 leading-6 resize-none overflow-y-auto focus:outline-none"
                       style={{ maxHeight: '120px' }}
                     />
@@ -7519,6 +7570,18 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
         onSubmit={handleAddNewLead}
         onClose={() => setShowAddLead(false)}
       />
+
+      {followUpContact && followUpContact.tenantId === activeTenant.id && modernMobile && onGoToCrm && <dialog
+        ref={node => { if (node && !node.open) node.showModal(); }}
+        onCancel={() => setFollowUpContact(null)}
+        aria-labelledby="chat-manual-follow-up-title"
+        className="m-auto max-h-[calc(var(--real-vh,100dvh)-1.5rem)] w-[min(calc(100%-1.5rem),25rem)] overflow-y-auto rounded-xl border border-slate-700 bg-slate-950 p-4 text-slate-100 backdrop:bg-slate-950/70">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h3 id="chat-manual-follow-up-title" className="truncate text-sm font-bold">{isSpanish ? 'Seguimiento' : 'Retorno'} · {followUpContact.name}</h3>
+          <button type="button" aria-label={isSpanish ? 'Cerrar' : 'Fechar'} onClick={() => setFollowUpContact(null)} className="grid h-10 w-10 shrink-0 place-items-center rounded-lg hover:bg-slate-800"><X className="h-4 w-4" /></button>
+        </div>
+        <ManualFollowUp key={followUpContact.tenantId + ':' + followUpContact.phone} phone={followUpContact.phone} isSpanish={isSpanish} />
+      </dialog>}
 
       {/* Cadastro manual de agendamento fechado fora da IA (issue #182) */}
       <ManualAppointmentModal

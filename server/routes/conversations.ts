@@ -1,5 +1,5 @@
 import { evolutionMediaReference } from '../services/evolutionMessageId';
-import { isAtendimentoTodayEnabled } from '../services/atendimentoToday';
+import { isAtendimentoMobileEnabled, isAtendimentoTodayEnabled } from '../services/atendimentoToday';
 import { getAiReadiness } from '../services/aiReadiness';
 import { Router, type RequestHandler, type Response } from 'express';
 import crypto from 'crypto';
@@ -476,7 +476,9 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
   router.get('/api/conversations', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {
     const includeArchived = req.query.archived === 'true';
     const tenantId = tenantOf(req);
-    const pilot = isAtendimentoTodayEnabled(tenantId) ? { todayEnabled: true } : {};
+    const pilot = isAtendimentoTodayEnabled(tenantId)
+      ? { todayEnabled: true, ...(isAtendimentoMobileEnabled(tenantId) ? { todayMobileEnabled: true } : {}) }
+      : {};
     if (req.query.pageSize !== undefined) {
       const { pageSize, offset: rawOffset, scope: rawScope, q, filter, phone } = req.query;
       const limit = Number(pageSize);

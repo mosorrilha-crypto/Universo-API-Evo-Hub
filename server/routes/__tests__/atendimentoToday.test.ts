@@ -3,6 +3,7 @@ import type { Server } from 'node:http';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createAtendimentoTodayRouter } from '../atendimentoToday';
 import type { AuthenticatedRequest } from '../../middleware/auth';
+import { isAtendimentoMobileEnabled } from '../../services/atendimentoToday';
 import { getDb } from '../../services/db';
 import { isAgendaModuleEnabledForCurrentTenant } from '../../services/agendaModuleAccess';
 
@@ -24,6 +25,7 @@ const fixtureAuth: RequestHandler = (req, res, next) => {
 
 beforeAll(async () => {
   const app = express();
+  app.use(express.json());
   app.use(createAtendimentoTodayRouter({ authenticateToken: fixtureAuth }));
   await new Promise<void>(resolve => { server = app.listen(0, '127.0.0.1', () => resolve()); });
   const address = server.address();
@@ -84,5 +86,66 @@ describe('GET /api/atendimento/today', () => {
     const response = await fetch(url, { headers: { authorization: 'pilot' } });
     expect(response.status).toBe(503);
     expect(await response.json()).not.toHaveProperty('reply');
+  });
+});
+
+describe('Pendências antigas e resolução', () => {
+  const CONVERSATION = '33333333-3333-3333-3333-333333333333';
+  const anchorMessageId = 'evo:instance:WA-MESSAGE';
+  const post = (payload: unknown, authorization = 'pilot') => fetch(`${url}/resolve`, {
+    method: 'POST', headers: { authorization, 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+
+  it('gates the mobile design separately from Hoje', () => {
+    vi.stubEnv('ATENDIMENTO_TODAY_TENANT_IDS', PILOT);
+    expect(isAtendimentoMobileEnabled(PILOT)).toBe(false);
+    vi.stubEnv('ATENDIMENTO_MOBILE_TENANT_IDS', `${PILOT},${OTHER}`);
+    expect(isAtendimentoMobileEnabled(PILOT)).toBe(true);
+    expect(isAtendimentoMobileEnabled(OTHER)).toBe(false);
+  });
+
+  it('returns an opaque cursor even on an empty candidate window and preserves microseconds across pages', async () => {
+    vi.stubEnv('ATENDIMENTO_TODAY_TENANT_IDS', PILOT);
+    const next = { updatedAt: '2026-12-05T17:00:00.000001+00:00', conversationId: CONVERSATION };
+    const rpc = vi.fn().mockResolvedValueOnce({ data: { items: [], next }, error: null })
+      .mockResolvedValueOnce({ data: { items: [{ ...card, id: CONVERSATION, anchorMessageId }], next: null }, error: null });
+    vi.mocked(getDb).mockReturnValue({ rpc } as unknown as ReturnType<typeof getDb>);
+    const headers = { authorization: 'pilot', 'X-Tenant-Id': OTHER };
+    const first = await fetch(`${url}/older`, { headers });
+    expect(first.headers.get('cache-control')).toBe('private, no-store');
+    const firstPage = await first.json();
+    expect(firstPage).toEqual({ items: [], nextCursor: expect.any(String), lookbackDays: 7 });
+    const result = await fetch(`${url}/older?cursor=${firstPage.nextCursor}`, { headers });
+    expect(await result.json()).toEqual({ items: [{ ...card, id: CONVERSATION, anchorMessageId }], nextCursor: null, lookbackDays: 7 });
+    expect(rpc).toHaveBeenNthCalledWith(1, 'atendimento_older_pending', { p_tenant: PILOT, p_cursor_time: null, p_cursor_id: null });
+    expect(rpc).toHaveBeenNthCalledWith(2, 'atendimento_older_pending', { p_tenant: PILOT, p_cursor_time: next.updatedAt, p_cursor_id: CONVERSATION });
+  });
+
+  it('rejects bad input, HTML forms, unauthenticated and non-pilot calls before SQL', async () => {
+    vi.stubEnv('ATENDIMENTO_TODAY_TENANT_IDS', PILOT);
+    expect((await fetch(`${url}/older`)).status).toBe(401);
+    expect((await fetch(`${url}/older?cursor=invalid&cursor=other`, { headers: { authorization: 'pilot' } })).status).toBe(400);
+    expect((await fetch(`${url}/older?cursor=invalid`, { headers: { authorization: 'pilot' } })).status).toBe(400);
+    expect((await fetch(`${url}/older`, { headers: { authorization: 'other', 'X-Tenant-Id': PILOT } })).status).toBe(404);
+    expect((await post({ conversationId: CONVERSATION, anchorMessageId }, 'other')).status).toBe(404);
+    expect((await post({ conversationId: 'not-a-uuid', anchorMessageId })).status).toBe(400);
+    expect((await post({ conversationId: CONVERSATION, anchorMessageId: 'x'.repeat(513) })).status).toBe(400);
+    expect((await fetch(`${url}/resolve`, { method: 'POST', headers: { authorization: 'pilot' }, body: new URLSearchParams({ conversationId: CONVERSATION, anchorMessageId }) })).status).toBe(415);
+    expect(getDb).not.toHaveBeenCalled();
+  });
+
+  it('resolves only the session tenant and returns conflict instead of silently resolving a newer message', async () => {
+    vi.stubEnv('ATENDIMENTO_TODAY_TENANT_IDS', PILOT);
+    const rpc = vi.fn().mockResolvedValueOnce({ data: true, error: null })
+      .mockResolvedValueOnce({ data: false, error: null })
+      .mockResolvedValueOnce({ data: null, error: { code: '503' } });
+    vi.mocked(getDb).mockReturnValue({ rpc } as unknown as ReturnType<typeof getDb>);
+    const body = { conversationId: CONVERSATION, anchorMessageId, tenantId: OTHER };
+    expect(await (await post(body)).json()).toEqual({ resolved: true });
+    expect((await post(body)).status).toBe(409);
+    expect((await post(body)).status).toBe(503);
+    expect(rpc).toHaveBeenCalledWith('atendimento_resolve_pending', {
+      p_tenant: PILOT, p_conversation: CONVERSATION, p_anchor: anchorMessageId,
+    });
   });
 });
