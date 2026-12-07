@@ -1,5 +1,5 @@
 import { evolutionMediaReference } from '../services/evolutionMessageId';
-import { canPreviewAtendimentoMobile, isAtendimentoMobileEnabled, isAtendimentoTodayEnabled } from '../services/atendimentoToday';
+import { isAtendimentoContactSummaryHidden, canPreviewAtendimentoMobile, isAtendimentoMobileEnabled, isAtendimentoTodayEnabled } from '../services/atendimentoToday';
 import { getAiReadiness } from '../services/aiReadiness';
 import { Router, type RequestHandler, type Response } from 'express';
 import crypto from 'crypto';
@@ -476,13 +476,14 @@ export function createConversationsRouter({ authenticateToken, jwtSecret, metaAc
   router.get('/api/conversations', authenticateToken, asyncHandler(async (req: AuthenticatedRequest, res) => {
     const includeArchived = req.query.archived === 'true';
     const tenantId = tenantOf(req);
-    const pilot = isAtendimentoTodayEnabled(tenantId)
-      ? {
+    const pilot = {
+      ...(isAtendimentoContactSummaryHidden(tenantId) ? { hideContactSummary: true } : {}),
+      ...(isAtendimentoTodayEnabled(tenantId) ? {
         todayEnabled: true,
         ...(isAtendimentoMobileEnabled(tenantId) ? { todayMobileEnabled: true } : {}),
         ...(canPreviewAtendimentoMobile(tenantId, req.user?.role) ? { todayMobilePreviewAllowed: true } : {}),
-      }
-      : {};
+      } : {}),
+    };
     if (req.query.pageSize !== undefined) {
       const { pageSize, offset: rawOffset, scope: rawScope, q, filter, phone } = req.query;
       const limit = Number(pageSize);

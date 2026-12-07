@@ -27,6 +27,27 @@ const baseContact: ContactProfileData = {
 };
 
 describe('ConversationContextSidebar — prontuário', () => {
+  it.each([false, true])('oculta a ficha sem retirar agenda e pagamentos (mobile=%s)', (isMobile) => {
+    const onOpenManualAppointment = vi.fn();
+    const onRegisterPayment = vi.fn();
+    const onSaveMemory = vi.fn(async () => undefined);
+    render(<ConversationContextSidebar
+      contact={baseContact} agentStatus="active" isMobile={isMobile} hideContactSummary
+      crmScopeKey="empresa-teste" onSaveMemory={onSaveMemory}
+      onOpenManualAppointment={onOpenManualAppointment} onRegisterPayment={onRegisterPayment}
+    />);
+    for (const hidden of ['Ficha do atendimento', 'Copiar ficha', 'Etapa do funil', 'Acompanhamento manual', LONG_NOTE]) {
+      expect(screen.queryByText(hidden)).toBeNull();
+    }
+    expect(screen.queryByTitle('Editar observações')).toBeNull();
+    expect(screen.getByText('Abrir WhatsApp')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Cadastrar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar' }));
+    expect(onOpenManualAppointment).toHaveBeenCalledOnce();
+    expect(onRegisterPayment).toHaveBeenCalledOnce();
+    expect(onSaveMemory).not.toHaveBeenCalled();
+  });
+
   it('não renderiza mais o círculo de avatar com iniciais', () => {
     render(<ConversationContextSidebar contact={baseContact} agentStatus="active" />);
     expect(screen.queryByText('G')).toBeNull();

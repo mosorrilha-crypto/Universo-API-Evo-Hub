@@ -3,7 +3,7 @@ import type { Server } from 'node:http';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createAtendimentoTodayRouter } from '../atendimentoToday';
 import type { AuthenticatedRequest } from '../../middleware/auth';
-import { canPreviewAtendimentoMobile, isAtendimentoMobileEnabled } from '../../services/atendimentoToday';
+import { isAtendimentoContactSummaryHidden, canPreviewAtendimentoMobile, isAtendimentoMobileEnabled } from '../../services/atendimentoToday';
 import { getDb } from '../../services/db';
 import { isAgendaModuleEnabledForCurrentTenant } from '../../services/agendaModuleAccess';
 
@@ -164,4 +164,14 @@ describe('Pendências antigas e resolução', () => {
       p_tenant: PILOT, p_conversation: CONVERSATION, p_anchor: anchorMessageId,
     });
   });
+});
+
+it('oculta o resumo só para empresas configuradas, independentemente do piloto Hoje', () => {
+  vi.stubEnv('ATENDIMENTO_TODAY_TENANT_IDS', '');
+  vi.stubEnv('ATENDIMENTO_HIDE_CONTACT_SUMMARY_TENANT_IDS', '');
+  expect(isAtendimentoContactSummaryHidden(PILOT)).toBe(false);
+  vi.stubEnv('ATENDIMENTO_HIDE_CONTACT_SUMMARY_TENANT_IDS', ` , ${PILOT} , `);
+  expect(isAtendimentoContactSummaryHidden(PILOT)).toBe(true);
+  expect(isAtendimentoContactSummaryHidden(OTHER)).toBe(false);
+  expect(isAtendimentoContactSummaryHidden('')).toBe(false);
 });
