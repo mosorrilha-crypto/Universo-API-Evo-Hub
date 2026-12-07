@@ -28,6 +28,7 @@ import { getAgendaEventDuration, makeAgendaWallClockInterval, toAgendaWallClock 
 interface ConversationContextSidebarProps {
   contact: ContactProfileData | null;
   crmScopeKey?: string;
+  hideContactSummary?: boolean;
   agentStatus: 'active' | 'paused' | 'restricted';
   onToggleAgentStatus?: () => void;
   onClose?: () => void;
@@ -61,6 +62,7 @@ interface ConversationContextSidebarProps {
 export const ConversationContextSidebar: React.FC<ConversationContextSidebarProps> = ({
   contact,
   crmScopeKey,
+  hideContactSummary = false,
   agentStatus,
   onToggleAgentStatus,
   onClose,
@@ -216,143 +218,147 @@ export const ConversationContextSidebar: React.FC<ConversationContextSidebarProp
             <ExternalLink className="w-3.5 h-3.5" />
             Abrir WhatsApp
           </button>
-          <button
-            type="button"
-            onClick={handleCopyProfile}
-            title="Copia nome, telefone, interesse, status e observações em texto formatado, pronto pra colar num documento ou impressão"
-            className="flex-1 py-1.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/60 text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5 transition-colors"
-          >
-            {copied ? (
-              <>
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
-                Copiado!
-              </>
-            ) : (
-              <>
-                <Copy className="w-3.5 h-3.5" />
-                Copiar ficha
-              </>
-            )}
-          </button>
+          {!hideContactSummary && (
+            <button
+              type="button"
+              onClick={handleCopyProfile}
+              title="Copia nome, telefone, interesse, status e observações em texto formatado, pronto pra colar num documento ou impressão"
+              className="flex-1 py-1.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/60 text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5 transition-colors"
+            >
+              {copied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  Copiado!
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  Copiar ficha
+                </>
+              )}
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Bloco: FICHA (PLANILHA) */}
-      <div className="border-t border-slate-800/80 pt-4">
-        <div className="flex items-center justify-between mb-2.5">
-          <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
-            Ficha do atendimento
-          </span>
-        </div>
+      {!hideContactSummary && (<>
+        {/* Bloco: FICHA (PLANILHA) */}
+        <div className="border-t border-slate-800/80 pt-4">
+          <div className="flex items-center justify-between mb-2.5">
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
+              Ficha do atendimento
+            </span>
+          </div>
 
-        <div className="space-y-2 text-xs">
-          <div className="flex items-center justify-between py-1 border-b border-slate-800/40">
-            <span className="text-slate-400">Interesse</span>
-            <ManualMemoryField label="Interesse" value={contact.interest} maxLength={160} onSave={onSaveMemory ? (value) => onSaveMemory({ serviceInterest: value }) : undefined} />
-          </div>
-          <div className="py-1 border-b border-slate-800/40">
-            <span className="text-slate-400">Próximo passo</span>
-            <ManualMemoryField label="Próximo passo" value={contact.nextBestAction} maxLength={240} onSave={onSaveMemory ? (value) => onSaveMemory({ nextBestAction: value }) : undefined} />
-          </div>
-          <div className="flex items-center justify-between py-1 border-b border-slate-800/40">
-            <span className="text-slate-400">Agendou?</span>
-            <span className={`font-semibold ${contact.hasBooked ? 'text-emerald-400' : 'text-slate-400'}`}>
-              {contact.hasBooked ? 'sim' : 'não'}
-            </span>
-          </div>
-          <div className="flex items-center justify-between py-1 border-b border-slate-800/40">
-            <span className="text-slate-400">Primeiro contato</span>
-            <span className="font-mono text-slate-300 text-[11px]">
-              {contact.firstContactAt || 'recente'}
-            </span>
-          </div>
-          <div className="py-1">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">Observações</span>
-              {onSaveMemory && !isEditingNotes && (
-                <button
-                  type="button"
-                  onClick={startEditingNotes}
-                  className="text-slate-500 hover:text-sky-300 transition-colors cursor-pointer"
-                  title="Editar observações"
-                >
-                  <PencilLine className="w-3 h-3" />
-                </button>
+          <div className="space-y-2 text-xs">
+            <div className="flex items-center justify-between py-1 border-b border-slate-800/40">
+              <span className="text-slate-400">Interesse</span>
+              <ManualMemoryField label="Interesse" value={contact.interest} maxLength={160} onSave={onSaveMemory ? (value) => onSaveMemory({ serviceInterest: value }) : undefined} />
+            </div>
+            <div className="py-1 border-b border-slate-800/40">
+              <span className="text-slate-400">Próximo passo</span>
+              <ManualMemoryField label="Próximo passo" value={contact.nextBestAction} maxLength={240} onSave={onSaveMemory ? (value) => onSaveMemory({ nextBestAction: value }) : undefined} />
+            </div>
+            <div className="flex items-center justify-between py-1 border-b border-slate-800/40">
+              <span className="text-slate-400">Agendou?</span>
+              <span className={`font-semibold ${contact.hasBooked ? 'text-emerald-400' : 'text-slate-400'}`}>
+                {contact.hasBooked ? 'sim' : 'não'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-1 border-b border-slate-800/40">
+              <span className="text-slate-400">Primeiro contato</span>
+              <span className="font-mono text-slate-300 text-[11px]">
+                {contact.firstContactAt || 'recente'}
+              </span>
+            </div>
+            <div className="py-1">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Observações</span>
+                {onSaveMemory && !isEditingNotes && (
+                  <button
+                    type="button"
+                    onClick={startEditingNotes}
+                    className="text-slate-500 hover:text-sky-300 transition-colors cursor-pointer"
+                    title="Editar observações"
+                  >
+                    <PencilLine className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+              {isEditingNotes ? (
+                <div className="mt-1.5 space-y-1.5">
+                  <textarea
+                    value={notesDraft}
+                    onChange={(event) => setNotesDraft(event.target.value)}
+                    maxLength={900}
+                    className="w-full min-h-20 resize-y rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+                  />
+                  {notesError && <p className="text-[10px] text-rose-300">{notesError}</p>}
+                  <div className="flex justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={cancelEditingNotes}
+                      disabled={isSavingNotes}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[10px] font-bold text-slate-300 hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <X className="w-3 h-3" /> Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void saveNotes()}
+                      disabled={isSavingNotes}
+                      className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1.5 text-[10px] font-bold text-white hover:bg-sky-500 disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      {isSavingNotes ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
+                      {isSavingNotes ? 'Salvando...' : 'Salvar'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-1 font-medium text-slate-300 italic whitespace-normal break-words">
+                  {contact.notes || 'nenhuma'}
+                </p>
               )}
             </div>
-            {isEditingNotes ? (
-              <div className="mt-1.5 space-y-1.5">
-                <textarea
-                  value={notesDraft}
-                  onChange={(event) => setNotesDraft(event.target.value)}
-                  maxLength={900}
-                  className="w-full min-h-20 resize-y rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
-                />
-                {notesError && <p className="text-[10px] text-rose-300">{notesError}</p>}
-                <div className="flex justify-end gap-1.5">
-                  <button
-                    type="button"
-                    onClick={cancelEditingNotes}
-                    disabled={isSavingNotes}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[10px] font-bold text-slate-300 hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
-                  >
-                    <X className="w-3 h-3" /> Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void saveNotes()}
-                    disabled={isSavingNotes}
-                    className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1.5 text-[10px] font-bold text-white hover:bg-sky-500 disabled:opacity-50 transition-colors cursor-pointer"
-                  >
-                    {isSavingNotes ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
-                    {isSavingNotes ? 'Salvando...' : 'Salvar'}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <p className="mt-1 font-medium text-slate-300 italic whitespace-normal break-words">
-                {contact.notes || 'nenhuma'}
-              </p>
-            )}
           </div>
         </div>
-      </div>
 
-      {crmScopeKey && <ManualFollowUp key={`${crmScopeKey}:${contact.phone}`} phone={contact.phone} />}
+        {crmScopeKey && <ManualFollowUp key={`${crmScopeKey}:${contact.phone}`} phone={contact.phone} />}
 
-      {/* Bloco: ETAPA DO FUNIL */}
-      <div className="border-t border-slate-800/80 pt-4">
-        <div className="bg-black/30 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-              Etapa do funil
-            </span>
-            <span className="text-[10px] font-bold text-slate-400">
-              {contact.funnelStage ? `${contact.funnelStage.currentStep} de ${contact.funnelStage.totalSteps}` : '5 de 5'}
-            </span>
-          </div>
+        {/* Bloco: ETAPA DO FUNIL */}
+        <div className="border-t border-slate-800/80 pt-4">
+          <div className="bg-black/30 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                Etapa do funil
+              </span>
+              <span className="text-[10px] font-bold text-slate-400">
+                {contact.funnelStage ? `${contact.funnelStage.currentStep} de ${contact.funnelStage.totalSteps}` : '5 de 5'}
+              </span>
+            </div>
 
-          <p className="text-xs font-bold text-white">
-            {contact.funnelStage?.name || (contact.hasBooked ? 'Agendamento Confirmado' : 'Em Qualificação')}
-          </p>
+            <p className="text-xs font-bold text-white">
+              {contact.funnelStage?.name || (contact.hasBooked ? 'Agendamento Confirmado' : 'Em Qualificação')}
+            </p>
 
-          {/* Barra de Progresso Segmentada */}
-          <div className="flex gap-1">
-            {[1, 2, 3, 4, 5].map((step) => {
-              const current = contact.funnelStage?.currentStep || (contact.hasBooked ? 5 : 3);
-              const isFilled = step <= current;
-              return (
-                <div
-                  key={step}
-                  className={`h-1.5 flex-1 rounded-full ${
-                    isFilled ? 'bg-emerald-500' : 'bg-slate-800'
-                  }`}
-                />
-              );
-            })}
+            {/* Barra de Progresso Segmentada */}
+            <div className="flex gap-1">
+              {[1, 2, 3, 4, 5].map((step) => {
+                const current = contact.funnelStage?.currentStep || (contact.hasBooked ? 5 : 3);
+                const isFilled = step <= current;
+                return (
+                  <div
+                    key={step}
+                    className={`h-1.5 flex-1 rounded-full ${
+                      isFilled ? 'bg-emerald-500' : 'bg-slate-800'
+                    }`}
+                  />
+                );
+              })}
+            </div>
           </div>
         </div>
-      </div>
+      </>)}
 
       {/* Bloco: AGENDAMENTOS — TASK-0404 (pedido direto, print anotado):
           "unir o ícone de agenda com a função de agenda que já temos dentro

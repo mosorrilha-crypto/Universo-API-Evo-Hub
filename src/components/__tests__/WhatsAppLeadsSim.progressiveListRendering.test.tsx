@@ -19,6 +19,7 @@ const LEAD_COUNT = 150;
 
 let leadListRowRenderedIds: Set<string>;
 let todayEnabled = false;
+let hideContactSummary = false;
 let mobilePreviewAllowed = false;
 vi.mock('../chat/LeadListRow', () => ({
   LeadListRow: (props: { lead: { id: string; name: string }; onSelect: () => void }) => {
@@ -65,6 +66,7 @@ vi.mock('../../lib/apiClient', () => ({
         conversations: matches.slice(offset, offset + limit),
         nextOffset: offset + limit < matches.length ? offset + limit : null,
         todayEnabled,
+        hideContactSummary,
         todayMobilePreviewAllowed: mobilePreviewAllowed,
       });
     }
@@ -86,6 +88,7 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   todayEnabled = false;
+  hideContactSummary = false;
   mobilePreviewAllowed = false;
 });
 
@@ -127,6 +130,22 @@ describe('WhatsAppLeadsSim — carregamento progressivo da lista de conversas', 
     // Rolar de novo no fim não deve tentar passar do total real de conversas.
     scrollListToBottom(scrollContainer);
     expect(leadListRowRenderedIds.size).toBe(150);
+  });
+
+  it('opens the compact contact sidebar from the conversation without removing other tabs', async () => {
+    leadListRowRenderedIds = new Set();
+    hideContactSummary = true;
+    render(<AppPreferencesProvider>
+      <WhatsAppLeadsSim onSaveTranscript={vi.fn()} activeTenant={INITIAL_TENANTS[0]} knowledgeBase={emptyKnowledgeBase} />
+    </AppPreferencesProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Lead 000' }));
+    fireEvent.click(screen.getAllByTitle('Ficha do Cliente').find(button => button.classList.contains('lg:flex'))!);
+    expect(await screen.findByRole('button', { name: 'Contato', exact: true })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Análise IA' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Escalonamentos' })).toBeTruthy();
+    expect(screen.getByText('Agendamentos')).toBeTruthy();
+    expect(screen.queryByText('Ficha do atendimento')).toBeNull();
+    expect(screen.queryByText('Copiar ficha')).toBeNull();
   });
 
   it('searches for a contact beyond the first page on the server', async () => {

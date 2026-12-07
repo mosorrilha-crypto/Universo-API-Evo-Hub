@@ -6,6 +6,12 @@ export function isAtendimentoTodayEnabled(tenantId: string): boolean {
   return Boolean(tenantId) && (process.env.ATENDIMENTO_TODAY_TENANT_IDS ?? '').split(',').some(id => id.trim() === tenantId);
 }
 
+// Hide only the redundant summary in the inbox; shared CRM and agenda data stay intact.
+export function isAtendimentoContactSummaryHidden(tenantId: string): boolean {
+  return Boolean(tenantId) && (process.env.ATENDIMENTO_HIDE_CONTACT_SUMMARY_TENANT_IDS ?? '')
+    .split(',').some(id => id.trim() === tenantId);
+}
+
 export async function readAtendimentoToday(tenantId: string, bookingsAvailable: boolean): Promise<AtendimentoTodaySnapshot> {
   // The dedicated RPC is SECURITY INVOKER and requires a matching, authenticated
   // request claim. Never swap getDb() for the platform-wide bypass client.
