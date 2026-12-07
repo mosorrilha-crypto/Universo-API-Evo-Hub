@@ -1459,7 +1459,8 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
   // menu; só o que o operador mexe com frequência (status do agente,
   // escalonamentos, novo lead) continua sempre visível.
   const [atendimentoFlags, setAtendimentoFlags] = useState<{ tenantId: string; today: boolean; mobile: boolean; allowMobilePreview: boolean; hideContactSummary: boolean } | null>(null);
-  const hideContactSummary = atendimentoFlags?.tenantId === activeTenant.id && atendimentoFlags.hideContactSummary;
+  const hideContactTab = atendimentoFlags?.tenantId === activeTenant.id && atendimentoFlags.hideContactSummary;
+  const visibleRightPanelTab = hideContactTab && rightPanelTab === 'profile' ? 'analysis' : rightPanelTab;
   const atendimentoTodayEnabled = atendimentoFlags?.tenantId === activeTenant.id && atendimentoFlags.today;
   const atendimentoMobileEnabled = atendimentoFlags?.tenantId === activeTenant.id && atendimentoFlags.mobile;
   const canPreviewOnThisSession = !atendimentoMobileEnabled && atendimentoFlags?.tenantId === activeTenant.id &&
@@ -2493,7 +2494,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
     const tenantId = activeTenant?.id;
     const isRealConversation = Boolean((selectedLead as any)?.isReal);
     const requestId = ++contactJourneyRequestRef.current;
-    if (!phone || !tenantId || !isRealConversation) {
+    if (hideContactTab || !phone || !tenantId || !isRealConversation) {
       setContactJourney([]);
       setContactJourneyPhone(null);
       setContactJourneyTenantId(null);
@@ -2514,7 +2515,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
     } finally {
       if (requestId === contactJourneyRequestRef.current) setIsContactJourneyLoading(false);
     }
-  }, [activeTenant?.id, selectedLead?.phone, (selectedLead as any)?.isReal]);
+  }, [activeTenant?.id, selectedLead?.phone, (selectedLead as any)?.isReal, hideContactTab]);
 
   useEffect(() => {
     void refreshContactJourney();
@@ -3133,7 +3134,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
     activeTenant.id, escalationParams ? `${escalationParams}&filter=pending&pageSize=1` : null, escalationRevision,
   )?.page?.escalations[0];
   const [contactHistoryOffset, setContactHistoryOffset] = useState({ phone: '', offset: 0 });
-  const historyOpen = rightPanelTab === 'escalations' && (showRightPanel || (mobileAnalysisOpen && mobileThreadOpen));
+  const historyOpen = visibleRightPanelTab === 'escalations' && (showRightPanel || (mobileAnalysisOpen && mobileThreadOpen));
   const historyOffset = contactHistoryOffset.phone === escalationPhone ? contactHistoryOffset.offset : 0;
   const contactHistory = useEscalationPage(
     activeTenant.id,
@@ -5756,9 +5757,9 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                       do Contato" (nunca mais "Análise IA" por padrão) —
                       quem quiser a Ficha IA troca de aba lá dentro. */}
                   <button
-                    onClick={() => { setRightPanelTab('profile'); setMobileAnalysisOpen(true); }}
+                    onClick={() => { setRightPanelTab(hideContactTab ? 'analysis' : 'profile'); setMobileAnalysisOpen(true); }}
                     className="atendimento-analysis-trigger lg:hidden p-2 hover:bg-[#2a3942] rounded-lg text-slate-300 transition-colors cursor-pointer"
-                    title={t('chatClientProfileTitle')}
+                    title={t(hideContactTab ? 'chatMobileAiSheetTitle' : 'chatClientProfileTitle')}
                   >
                     <IdCard className="w-6 h-6" />
                   </button>
@@ -5789,9 +5790,9 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                       por padrão. Ícone maior (era w-[18px], mesmo pedido de
                       "os ícones estão muito pequenos"). */}
                   <button
-                    onClick={() => { if (!showRightPanel) setRightPanelTab('profile'); setShowRightPanel(!showRightPanel); }}
+                    onClick={() => { if (!showRightPanel) setRightPanelTab(hideContactTab ? 'analysis' : 'profile'); setShowRightPanel(!showRightPanel); }}
                     className={`hidden lg:flex p-2 rounded-lg transition-colors cursor-pointer ${showRightPanel ? 'text-emerald-400 bg-[#2a3942]' : 'text-slate-300 hover:bg-[#2a3942]'}`}
-                    title={showRightPanel ? t('chatCloseClientProfileTitle') : t('chatClientProfileTitle')}
+                    title={showRightPanel ? t('chatCloseClientProfileTitle') : t(hideContactTab ? 'chatMobileAiSheetTitle' : 'chatClientProfileTitle')}
                   >
                     {showRightPanel ? <PanelRightClose className="w-5 h-5" /> : <PanelRightOpen className="w-5 h-5" />}
                   </button>
@@ -7290,33 +7291,35 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
             {/* Seletor de visualização: Ficha do Contato vs Análise IA vs
                 Escalonamentos (TASK-0267) */}
             <div className="flex border-b border-slate-800 bg-[#0f171d] px-3 pt-2 gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setRightPanelTab('profile')}
-                className={`pb-2 px-2 text-xs font-bold transition-colors border-b-2 cursor-pointer ${
-                  rightPanelTab === 'profile'
-                    ? 'text-emerald-400 border-emerald-400'
-                    : 'text-slate-400 border-transparent hover:text-slate-200'
-                }`}
-              >
-                {t(hideContactSummary ? 'chatTabContact' : 'chatTabContactProfile')}
-              </button>
+              {!hideContactTab && (
+                <button
+                  type="button"
+                  onClick={() => setRightPanelTab('profile')}
+                  className={`pb-2 px-2 text-xs font-bold transition-colors border-b-2 cursor-pointer ${
+                    rightPanelTab === 'profile'
+                      ? 'text-emerald-400 border-emerald-400'
+                      : 'text-slate-400 border-transparent hover:text-slate-200'
+                  }`}
+                >
+                  {t('chatTabContactProfile')}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setRightPanelTab('analysis')}
                 className={`pb-2 px-2 text-xs font-bold transition-colors border-b-2 cursor-pointer ${
-                  rightPanelTab === 'analysis'
+                  visibleRightPanelTab === 'analysis'
                     ? 'text-emerald-400 border-emerald-400'
                     : 'text-slate-400 border-transparent hover:text-slate-200'
                 }`}
               >
-                {t('chatTabAiAnalysis')}
+                {t(hideContactTab ? 'chatMobileAiSheetTitle' : 'chatTabAiAnalysis')}
               </button>
               <button
                 type="button"
                 onClick={() => setRightPanelTab('escalations')}
                 className={`pb-2 px-2 text-xs font-bold transition-colors border-b-2 cursor-pointer flex items-center gap-1 ${
-                  rightPanelTab === 'escalations'
+                  visibleRightPanelTab === 'escalations'
                     ? 'text-emerald-400 border-emerald-400'
                     : 'text-slate-400 border-transparent hover:text-slate-200'
                 }`}
@@ -7328,10 +7331,9 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
               </button>
             </div>
 
-            {rightPanelTab === 'profile' ? (
+            {visibleRightPanelTab === 'profile' ? (
               <ConversationContextSidebar
                 key={`${activeTenant.id}:${selectedLead?.phone}`}
-                hideContactSummary={hideContactSummary}
                 crmScopeKey={(selectedLead as any)?.isReal ? activeTenant.id : undefined}
                 contact={selectedLead ? {
                   name: selectedLead.name,
@@ -7363,7 +7365,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                 isJourneyLoading={isContactJourneyLoading}
                 onSaveMemory={handleSaveContactMemory}
               />
-            ) : rightPanelTab === 'escalations' ? (
+            ) : visibleRightPanelTab === 'escalations' ? (
               renderEscalationHistoryPanel()
             ) : (
               <div className="p-2.5 space-y-2.5">
@@ -7439,33 +7441,35 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                 TASK-0267: terceira aba "Escalonamentos" adicionada aqui e
                 no desktop ao mesmo tempo, mesmo estado compartilhado. */}
             <div className="flex border-b border-slate-800 bg-[#0f171d] px-3 pt-2 gap-2 flex-shrink-0">
-              <button
-                type="button"
-                onClick={() => setRightPanelTab('profile')}
-                className={`pb-2 px-2 text-xs font-bold transition-colors border-b-2 cursor-pointer ${
-                  rightPanelTab === 'profile'
-                    ? 'text-emerald-400 border-emerald-400'
-                    : 'text-slate-400 border-transparent hover:text-slate-200'
-                }`}
-              >
-                {t(hideContactSummary ? 'chatTabContact' : 'chatTabContactProfile')}
-              </button>
+              {!hideContactTab && (
+                <button
+                  type="button"
+                  onClick={() => setRightPanelTab('profile')}
+                  className={`pb-2 px-2 text-xs font-bold transition-colors border-b-2 cursor-pointer ${
+                    rightPanelTab === 'profile'
+                      ? 'text-emerald-400 border-emerald-400'
+                      : 'text-slate-400 border-transparent hover:text-slate-200'
+                  }`}
+                >
+                  {t('chatTabContactProfile')}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setRightPanelTab('analysis')}
                 className={`pb-2 px-2 text-xs font-bold transition-colors border-b-2 cursor-pointer ${
-                  rightPanelTab === 'analysis'
+                  visibleRightPanelTab === 'analysis'
                     ? 'text-emerald-400 border-emerald-400'
                     : 'text-slate-400 border-transparent hover:text-slate-200'
                 }`}
               >
-                {t('chatTabAiAnalysis')}
+                {t(hideContactTab ? 'chatMobileAiSheetTitle' : 'chatTabAiAnalysis')}
               </button>
               <button
                 type="button"
                 onClick={() => setRightPanelTab('escalations')}
                 className={`pb-2 px-2 text-xs font-bold transition-colors border-b-2 cursor-pointer flex items-center gap-1 ${
-                  rightPanelTab === 'escalations'
+                  visibleRightPanelTab === 'escalations'
                     ? 'text-emerald-400 border-emerald-400'
                     : 'text-slate-400 border-transparent hover:text-slate-200'
                 }`}
@@ -7476,10 +7480,9 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                 )}
               </button>
             </div>
-            {rightPanelTab === 'profile' ? (
+            {visibleRightPanelTab === 'profile' ? (
               <ConversationContextSidebar
                 key={`${activeTenant.id}:${selectedLead?.phone}`}
-                hideContactSummary={hideContactSummary}
                 crmScopeKey={(selectedLead as any)?.isReal ? activeTenant.id : undefined}
                 contact={{
                   name: selectedLead.name,
@@ -7512,7 +7515,7 @@ export const WhatsAppLeadsSim: React.FC<WhatsAppLeadsSimProps> = ({
                 onSaveMemory={handleSaveContactMemory}
                 isMobile
               />
-            ) : rightPanelTab === 'escalations' ? (
+            ) : visibleRightPanelTab === 'escalations' ? (
               renderEscalationHistoryPanel()
             ) : (
             <div className="p-3 space-y-3 overflow-y-auto">
