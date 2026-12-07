@@ -140,7 +140,7 @@ describe('WhatsAppLeadsSim — carregamento progressivo da lista de conversas', 
     </AppPreferencesProvider>);
     fireEvent.click(await screen.findByRole('button', { name: 'Lead 000' }));
     fireEvent.click(screen.getAllByTitle('Ficha do Cliente').find(button => button.classList.contains('lg:flex'))!);
-    expect(await screen.findByRole('button', { name: 'Contato', exact: true })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /^Contato$/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Análise IA' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Escalonamentos' })).toBeTruthy();
     expect(screen.getByText('Agendamentos')).toBeTruthy();
