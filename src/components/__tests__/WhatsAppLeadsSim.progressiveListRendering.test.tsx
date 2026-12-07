@@ -132,20 +132,25 @@ describe('WhatsAppLeadsSim — carregamento progressivo da lista de conversas', 
     expect(leadListRowRenderedIds.size).toBe(150);
   });
 
-  it('opens the compact contact sidebar from the conversation without removing other tabs', async () => {
+  it.each(['lg:flex', 'lg:hidden'])('shows only Ficha IA and Escalonamentos when contact is disabled (%s)', async (layout) => {
     leadListRowRenderedIds = new Set();
     hideContactSummary = true;
     render(<AppPreferencesProvider>
       <WhatsAppLeadsSim onSaveTranscript={vi.fn()} activeTenant={INITIAL_TENANTS[0]} knowledgeBase={emptyKnowledgeBase} />
     </AppPreferencesProvider>);
     fireEvent.click(await screen.findByRole('button', { name: 'Lead 000' }));
-    fireEvent.click(screen.getAllByTitle('Ficha do Cliente').find(button => button.classList.contains('lg:flex'))!);
-    expect(await screen.findByRole('button', { name: /^Contato$/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Análise IA' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Escalonamentos' })).toBeTruthy();
-    expect(screen.getByText('Agendamentos')).toBeTruthy();
-    expect(screen.queryByText('Ficha do atendimento')).toBeNull();
-    expect(screen.queryByText('Copiar ficha')).toBeNull();
+    const trigger = screen.getAllByTitle('Ficha IA').find(button => button.classList.contains(layout));
+    expect(trigger).toBeDefined();
+    fireEvent.click(trigger!);
+    const aiTab = await screen.findByText(/^Ficha IA$/, { selector: 'button' });
+    expect(aiTab.className).toContain('border-emerald-400');
+    expect(screen.queryByRole('button', { name: /^(Contato|Ficha do Contato)$/ })).toBeNull();
+    expect(screen.queryByText('Jornada do Contato')).toBeNull();
+    expect(vi.mocked(apiFetch).mock.calls.some(([url]) => String(url).endsWith('/journey'))).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Escalonamentos' }));
+    expect(aiTab.className).not.toContain('border-emerald-400');
+    fireEvent.click(aiTab);
+    expect(aiTab.className).toContain('border-emerald-400');
   });
 
   it('searches for a contact beyond the first page on the server', async () => {
