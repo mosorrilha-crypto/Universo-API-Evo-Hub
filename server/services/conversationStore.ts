@@ -840,12 +840,67 @@ export interface ConversationListPageOptions {
   phone?: string;
 }
 
+// The existing phone refresh can read one projected card. Never use the partial
+// shadow projection for the main page, searches, or filters: untouched rows
+// are intentionally not backfilled and must remain visible on the old path.
+const PROJECTED_PHONE_FIELDS = 'id,tenant_id,phone,name,geo_restriction,updated_at,archived_at,pinned_at,muted,manually_unread,ad_headline,ai_blocked_at,ad_greeting_matched_at,last_read_at,phone_number_id,atendimento_card_v2';
+type ProjectedPhoneCard = {
+  lastMessageId: string | null;
+  sender: MessageRow['sender'] | null;
+  type: MessageRow['type'] | null;
+  sentBy: MessageRow['sent_by'] | null;
+  preview: string | null;
+  lastMessageAt: string | null;
+  lastLeadAt: string | null;
+  unread: number;
+  replyToMessageId: string | null;
+  forwardedFromMessageId: string | null;
+  reactions: MessageReaction[] | null;
+};
+
+async function getProjectedPhoneSummary(tenantId: string, options: ConversationListPageOptions): Promise<ConversationSummaryRow | undefined> {
+  if (process.env.ATENDIMENTO_PROJECTED_PHONE_TENANT_ID !== tenantId ||
+      options.limit !== 1 || options.offset !== 0 || options.scope !== 'all' ||
+      !options.phone || options.search || options.filter) return;
+
+  // The scoped view enforces the DB switch in the same request.
+  const projected = await getDb().from('atendimento_projected_phone_cards').select(PROJECTED_PHONE_FIELDS)
+    .eq('tenant_id', tenantId).eq('phone', options.phone).maybeSingle();
+  if (projected.error || !projected.data) return;
+  const { atendimento_card_v2: card, ...row } = projected.data as unknown as
+    Omit<ConversationRow, 'messages'> & { atendimento_card_v2: ProjectedPhoneCard | null };
+
+  // V1 of the projection intentionally excludes non-text media metadata.
+  // Keep the verified legacy contract for those cards during this pilot.
+  if (!card || card.type !== 'text' || typeof card.preview !== 'string') return;
+
+  return {
+    ...row,
+    last_message_id: card.lastMessageId,
+    last_message_sender: card.sender,
+    last_message_type: card.type,
+    last_message_text: card.preview,
+    last_message_created_at: card.lastMessageAt,
+    last_message_reply_to_message_id: card.replyToMessageId,
+    last_message_forwarded_from_message_id: card.forwardedFromMessageId,
+    last_message_reactions: card.reactions,
+    last_message_sent_by: card.sentBy,
+    unread_count: card.unread,
+    last_lead_message_at: card.lastLeadAt,
+  };
+}
+
 export async function listConversationPage(tenantId: string, options: ConversationListPageOptions): Promise<{
   conversations: StoredConversation[];
   nextOffset: number | null;
 }> {
   const limit = Math.max(1, Math.min(100, options.limit));
   const offset = Math.max(0, options.offset);
+  const card = await getProjectedPhoneSummary(tenantId, options);
+  if (card) {
+    const labels = await listLabelsByConversationId(tenantId, [card.id]);
+    return { conversations: [{ ...toStoredConversationSummary(card), labels: labels.get(card.id) || [] }], nextOffset: null };
+  }
   let query = getDb().from('conversation_list_summaries').select(CONVERSATION_LIST_SUMMARY).eq('tenant_id', tenantId);
   if (options.scope === 'active') query = query.is('archived_at', null);
   if (options.scope === 'archived') query = query.not('archived_at', 'is', null);
