@@ -5,10 +5,14 @@ create function auth.jwt() returns jsonb language sql stable as
   'select coalesce(nullif(current_setting(''request.jwt.claims'', true), ''''), ''{}'')::jsonb';
 create table public.tenants (id uuid primary key);
 create table public.conversations (id uuid primary key, tenant_id uuid not null references public.tenants,
- last_read_at timestamptz, updated_at timestamptz not null default now());
+ last_read_at timestamptz, updated_at timestamptz not null default now(),
+ phone text, name text, geo_restriction jsonb, archived_at timestamptz, pinned_at timestamptz,
+ muted boolean, manually_unread boolean, ad_headline text, ai_blocked_at timestamptz,
+ ad_greeting_matched_at timestamptz, phone_number_id text);
 create table public.messages (id text primary key, tenant_id uuid not null references public.tenants,
  conversation_id uuid not null references public.conversations on delete cascade,
- sender text, type text, sent_by text, text text, created_at timestamptz not null);
+ sender text, type text, sent_by text, text text, created_at timestamptz not null,
+ reply_to_message_id text, forwarded_from_message_id text, reactions jsonb);
 grant select, insert, update, delete on public.conversations, public.messages to authenticated, service_role;
 alter table public.conversations enable row level security;
 alter table public.messages enable row level security;
@@ -43,6 +47,7 @@ do $$ declare card jsonb; begin
   assert (card->>'unread')::int=3;
   assert (select count(*) from public.conversations)=1;
   assert (select count(*) from public.atendimento_projection_pilots)=1;
+  assert (select count(*) from public.atendimento_projected_phone_cards)=1;
 end $$;
 
 update public.messages set text='edited' where id='new';
@@ -60,4 +65,10 @@ insert into public.messages values
  ('control','10000000-0000-0000-0000-000000000002','20000000-0000-0000-0000-000000000002','lead','text',null,'control','2026-01-04Z');
 do $$ begin
   assert (select count(*) from public.conversations where atendimento_card_v2 is not null)=1;
+end $$;
+
+delete from public.atendimento_projection_pilots;
+do $$ begin
+  assert (select count(*) from public.atendimento_projected_phone_cards)=0;
+  assert (select count(*) from public.messages)=3;
 end $$;
