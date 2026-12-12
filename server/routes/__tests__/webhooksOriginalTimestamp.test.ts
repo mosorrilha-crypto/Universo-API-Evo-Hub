@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initDb } from '../../services/db';
 import { createFakeSupabase } from '../../services/__tests__/fakeSupabase';
 import { createWebhooksRouter } from '../webhooks';
+import * as messageBuffer from '../../services/messageBuffer';
 
 vi.mock('../../services/mediaDownload', () => ({
   downloadEvolutionMedia: vi.fn(async () => ({ base64: 'Zm90bw==', mimeType: 'image/webp' })),
@@ -12,6 +13,7 @@ vi.mock('../../services/mediaImageStore', () => ({ saveMediaImage: vi.fn(async (
 
 let db: ReturnType<typeof createFakeSupabase>;
 beforeEach(() => { db = createFakeSupabase(); initDb(db); vi.clearAllMocks(); });
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 async function receive(kind: string, fromMe: boolean, messageTimestamp?: number) {
   const router = createWebhooksRouter({
@@ -59,5 +61,26 @@ describe('ordenação após sincronizar histórico antigo', () => {
     expect(page.messages).toHaveLength(1);
     expect(page.messages[0].timestamp).toBe(recent);
     expect(page.hasMore).toBe(true);
+  });
+});
+
+
+describe('containment of delayed Evolution messages', () => {
+  it('keeps a delayed inbound message in the timeline but never queues an automatic reply', async () => {
+    await receive('conversation', true, Math.floor(Date.now() / 1000));
+    vi.stubEnv('EVOLUTION_FRESH_REPLY_TENANT_ID', db.__tables.messages[0].tenant_id);
+    const buffer = vi.spyOn(messageBuffer, 'bufferIncomingText').mockImplementation(() => {});
+    const old = Math.floor(Date.now() / 1000) - 36 * 60;
+    await receive('conversation', false, old);
+    expect(db.__tables.messages.find((m) => m.sender === 'lead')?.created_at).toBe(new Date(old * 1000).toISOString());
+    expect(buffer).not.toHaveBeenCalled();
+  });
+
+  it('keeps a fresh inbound message eligible for the usual reply gates', async () => {
+    await receive('conversation', true, Math.floor(Date.now() / 1000));
+    vi.stubEnv('EVOLUTION_FRESH_REPLY_TENANT_ID', db.__tables.messages[0].tenant_id);
+    const buffer = vi.spyOn(messageBuffer, 'bufferIncomingText').mockImplementation(() => {});
+    await receive('conversation', false, Math.floor(Date.now() / 1000) - 3);
+    expect(buffer).toHaveBeenCalledTimes(1);
   });
 });

@@ -12,6 +12,7 @@ import { saveMediaImage } from './mediaImageStore';
 import { sendBubbles, type OutboundChannel } from './sendBubbles';
 import { isGeoRestrictedError } from './metaSend';
 import { compensateApprovedCalendarExecution, executeApprovedCalendarActions, executeApprovedMediaAction, generateAutoReplyForText } from './autoReply';
+import { guardsEvolutionReplyFreshness, isFreshEvolutionReplyBatch, isFreshEvolutionTimestamp } from './evolutionReplyFreshness';
 import { isAgentPaused, isLeadsOnlyMode } from './agentStatus';
 import { runExclusive } from './perPhoneQueue';
 import { getRuntimeKnowledgeBase, formatKnowledgeBaseForPrompt } from './knowledgeBaseStore';
@@ -249,6 +250,7 @@ async function generateAndSendAudioReply(
   const mediaStorageConfig = { ...mediaConfig, supabaseUrl: deps.supabaseUrl, supabaseKey: deps.supabaseKey };
   await runExclusive(tenantId, phone, async () => {
     if (await isAgentPaused(tenantId)) return;
+    if (isEvolution && !(await isFreshEvolutionReplyBatch(tenantId, messageCountArg, firstMessageId, lastMessageIdArg))) return;
     const reception = isEvolution && usesReceptionHistory(tenantId) ? await getReceptionGuards(tenantId, phone) : null;
     let conversation = reception?.conversation ?? await getConversation(tenantId, phone);
     // Mesmo bloqueio por lead individual do caminho de texto (ver
@@ -534,6 +536,12 @@ async function processJobWithTenantContext(job: TranscriptionJob, deps: Transcri
       mimeType: mimeType || 'audio/ogg',
       error: audioStored ? undefined : 'Áudio baixado, mas o object storage não aceitou o arquivo.',
     });
+
+    // The original media stays playable in the panel; stale audio does not spend AI tokens.
+    if (resolvedTenant.provider === 'evolution' && guardsEvolutionReplyFreshness(tenantId) && !isFreshEvolutionTimestamp(message.timestamp)) {
+      await updateMessageText(tenantId, message.from, message.messageId, '🎤 Áudio recebido (sem transcrição automática)');
+      return true;
+    }
 
     const outcome = await transcribeAudio(deps.getAi(), audioBase64, mimeType, {
       leadName: message.contactName,

@@ -3,6 +3,7 @@ import { isExplicitReceptionAppointment } from '../services/receptionIntent';
 import { getReceptionGuards, getReceptionHistoryBefore, getReceptionMessageAnchor, usesReceptionHistory } from '../services/receptionHistory';
 import { mayHaveDelivered } from '../services/sendBubbles';
 import { AutoReplyInterruptedError, createAutoReplyInterruptionGuard } from '../services/autoReplyInterruption';
+import { guardsEvolutionReplyFreshness, isFreshEvolutionReplyBatch, isFreshEvolutionTimestamp } from '../services/evolutionReplyFreshness';
 import { isOperatorActivelyEngaged } from '../services/operatorEngagement';
 import crypto from 'crypto';
 import { Router } from 'express';
@@ -125,6 +126,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
         await notifyHumanIfNew();
         return;
       }
+      if (isEvolution && !(await isFreshEvolutionReplyBatch(tenantId, historyExclude, firstMessageId, messageId))) return;
       // Exclui as mensagens que acabaram de ser agrupadas pelo buffer (já
       // registradas individualmente antes do flush) — o resto é histórico real.
       const reception = isEvolution && usesReceptionHistory(tenantId) ? await getReceptionGuards(tenantId, phone) : null;
@@ -778,6 +780,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
           if (msg.type === 'text' || msg.type === 'audio' || msg.type === 'image') {
             const alreadyOurs = await consumePendingEcho(tenantId, msg.from, msg.type, msg.type === 'text' ? msg.text : undefined);
             if (!alreadyOurs) {
+              const canTranscribeEcho = !guardsEvolutionReplyFreshness(tenantId) || isFreshEvolutionTimestamp(msg.timestamp);
               if (msg.type === 'text' && msg.text) {
                 await persistOutgoingMessage(tenantId, msg.from, { type: 'text', text: msg.text, timestamp: messageTimestamp }, 'operator', undefined, undefined, msg.messageId);
               } else if (msg.type === 'audio' || msg.type === 'image') {
@@ -802,7 +805,7 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
                     // transcreve) e do áudio recebido do cliente
                     // (transcriptionQueue.ts). Mesmo mecanismo dos outros
                     // dois casos, aplicado aqui.
-                    if (!isAudio) return;
+                    if (!isAudio || !canTranscribeEcho) return;
                     try {
                       const outcome = await transcribeAudio(getAi ? getAi() : null, downloaded.base64, downloaded.mimeType, {
                         leadName: msg.contactName,
@@ -895,7 +898,8 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
               await logEscalation(tenantId, msg.from, msg.contactName, '🚫 Mensagem de conteúdo pessoal/romântico dirigido à assistente — possível assédio, considere bloquear a IA pra este contato (menu ⋮ na conversa)', msg.text);
             }
           }
-          if (msg.text) handleIncomingText(msg.from, msg.contactName, msg.text, msg.messageId, resolvedTenant);
+          const oldEvolutionMessage = msg.provider === 'evolution' && guardsEvolutionReplyFreshness(tenantId) && !isFreshEvolutionTimestamp(msg.timestamp);
+          if (msg.text && !oldEvolutionMessage) handleIncomingText(msg.from, msg.contactName, msg.text, msg.messageId, resolvedTenant);
         } else if (msg.type === 'image') {
           // Achado real (28/08/2026): quando o cliente manda a foto já com uma
           // legenda digitada, o texto era descartado — a conversa mostrava só
@@ -961,7 +965,8 @@ export function createWebhooksRouter({ metaWebhookVerifyToken, metaAppSecret, ge
           // e devolve uma dica curta ("parece um comprovante de Gs 50.000,
           // 12/08") pro operador decidir mais rápido — a decisão final
           // continua sendo sempre humana.
-          getAppointmentForPhone(tenantId, msg.from)
+          const staleEvolutionImage = msg.provider === 'evolution' && guardsEvolutionReplyFreshness(tenantId) && !isFreshEvolutionTimestamp(msg.timestamp);
+          if (!staleEvolutionImage) getAppointmentForPhone(tenantId, msg.from)
             .then(async (appointment) => {
               // Issue #289: 'awaiting_payment' é o estado normal de uma
               // reserva que ainda não tem evento real no Calendar,
